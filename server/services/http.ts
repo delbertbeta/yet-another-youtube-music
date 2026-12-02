@@ -1,5 +1,11 @@
-import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 import { getSettings } from '../db.js';
+
+const MAX_HTTP_HEADER_SIZE = 131_072; // 128 KiB (YouTube /iframe_api headers can exceed Node's 16 KiB default)
+
+const directAgent = new Agent({
+  maxHeaderSize: MAX_HTTP_HEADER_SIZE,
+});
 
 let cachedProxyUrl = '';
 let cachedAgent: ProxyAgent | undefined;
@@ -24,7 +30,10 @@ export function getProxyAgent(overrideProxy?: string): ProxyAgent | undefined {
   }
 
   try {
-    cachedAgent = new ProxyAgent(proxyUrl);
+    cachedAgent = new ProxyAgent({
+      uri: proxyUrl,
+      maxHeaderSize: MAX_HTTP_HEADER_SIZE,
+    });
     cachedProxyUrl = proxyUrl;
     return cachedAgent;
   } catch (err) {
@@ -37,16 +46,13 @@ export function getProxyAgent(overrideProxy?: string): ProxyAgent | undefined {
 
 export function createProxiedFetch(overrideProxy?: string): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const agent = getProxyAgent(overrideProxy);
-    if (!agent) {
-      return globalThis.fetch(input, init);
-    }
+    const dispatcher = getProxyAgent(overrideProxy) ?? directAgent;
 
-    // Use undici's fetch with ProxyAgent dispatcher when outbound proxy is configured.
+    // Always route through undici's fetch with enlarged maxHeaderSize (and ProxyAgent when configured).
     // Convert standard Request if passed, preserving method/headers/body/signal.
     let target: string | URL;
     const undiciInit: Record<string, unknown> = {
-      dispatcher: agent,
+      dispatcher,
     };
 
     if (input instanceof Request) {

@@ -916,9 +916,57 @@ export async function verifyAndGetAccount(cookieOverride?: string): Promise<Goog
   };
 }
 
+interface ParsedHomeBrowse {
+  sections: AnyNode[];
+  continuation?: string;
+}
+
+async function fetchHomeBrowse(
+  yt: Innertube,
+  continuation?: string,
+): Promise<ParsedHomeBrowse> {
+  const response = await yt.actions.execute(
+    '/browse',
+    continuation
+      ? { client: 'YTMUSIC', continuation }
+      : { client: 'YTMUSIC', browseId: 'FEmusic_home' },
+  );
+  const page = Parser.parseResponse(response.data) as AnyNode;
+
+  if (page?.continuation_contents) {
+    const cont = page.continuation_contents as AnyNode;
+    const rawSections: AnyNode[] = Array.isArray(cont?.contents) ? cont.contents : [];
+    const nextCont =
+      typeof cont?.continuation === 'string' && cont.continuation ? cont.continuation : undefined;
+    return { sections: rawSections, continuation: nextCont };
+  }
+
+  const root = typeof page?.contents?.item === 'function' ? page.contents.item() : page?.contents;
+  const tabs: AnyNode[] = Array.isArray(root?.tabs) ? root.tabs : [];
+  const selectedTab = tabs.find((t) => t?.selected) ?? tabs[0];
+  const sectionList = selectedTab?.content as AnyNode | undefined;
+  const rawSections: AnyNode[] = Array.isArray(sectionList?.contents) ? sectionList.contents : [];
+  const nextCont =
+    typeof sectionList?.continuation === 'string' && sectionList.continuation
+      ? sectionList.continuation
+      : undefined;
+
+  return { sections: rawSections, continuation: nextCont };
+}
+
+function createHomeContinuationHandle(
+  yt: Innertube,
+  continuation: string,
+): { has_continuation: boolean; getContinuation: () => Promise<ParsedHomeBrowse> } {
+  return {
+    has_continuation: true,
+    getContinuation: () => fetchHomeBrowse(yt, continuation),
+  };
+}
+
 export async function getHome(continuationToken?: string): Promise<HomeResponse> {
   const yt = await getInnertube();
-  let feed: AnyNode;
+  let feed: ParsedHomeBrowse;
 
   if (continuationToken) {
     const cached = getContinuationEntry(continuationToken);
@@ -928,20 +976,27 @@ export async function getHome(continuationToken?: string): Promise<HomeResponse>
         authenticated: Boolean(getActiveGoogleCookie()),
       };
     }
-    feed = await cached.getContinuation();
+    feed = (await cached.getContinuation()) as ParsedHomeBrowse;
   } else {
-    feed = await yt.music.getHomeFeed();
+    feed = await fetchHomeBrowse(yt);
   }
 
   const sections: MusicShelf[] = [];
-  if (Array.isArray(feed?.sections)) {
-    for (const sec of feed.sections) {
-      const parsed = parseMusicShelfSection(sec);
-      if (parsed) sections.push(parsed);
+  for (const sec of feed.sections) {
+    if (sec?.type === 'ItemSection' && Array.isArray(sec.contents)) {
+      for (const inner of sec.contents) {
+        const parsed = parseMusicShelfSection(inner);
+        if (parsed) sections.push(parsed);
+      }
+      continue;
     }
+    const parsed = parseMusicShelfSection(sec);
+    if (parsed) sections.push(parsed);
   }
 
-  const nextContinuation = feed ? storeContinuation(feed as any) : undefined;
+  const nextContinuation = feed.continuation
+    ? storeContinuation(createHomeContinuationHandle(yt, feed.continuation))
+    : undefined;
 
   return {
     sections,
