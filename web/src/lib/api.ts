@@ -1,0 +1,383 @@
+import type {
+  AdminOverviewResponse,
+  AppSettings,
+  ArtistDetailResponse,
+  AuthStatusResponse,
+  FuriganaTestResponse,
+  GoogleAccountInfo,
+  HistoryResponse,
+  HomeResponse,
+  LibraryResponse,
+  LyricsResponse,
+  NextQueueResponse,
+  PlaylistDetailResponse,
+  RemoteCommandPayload,
+  SearchFilter,
+  SearchResponse,
+  StreamTestResponse,
+  SyncDevicesResponse,
+  SyncDeviceState,
+  TrackItem,
+} from '../../../shared/types';
+import { formatArtists } from './format';
+
+export class ApiError extends Error {
+  status: number;
+  data?: unknown;
+
+  constructor(message: string, status: number, data?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+    const msg =
+      (typeof errObj.error === 'string' && errObj.error) ||
+      (typeof errObj.message === 'string' && errObj.message) ||
+      `请求失败 (${res.status})`;
+    throw new ApiError(msg, res.status, data);
+  }
+
+  return data as T;
+}
+
+// ============================================================================
+// Auth
+// ============================================================================
+
+export function getAuthStatus(): Promise<AuthStatusResponse> {
+  return request<AuthStatusResponse>('/api/auth/status');
+}
+
+export function carLogin(password: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/auth/car/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function carLogout(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/auth/car/logout', {
+    method: 'POST',
+  });
+}
+
+export function adminSetup(
+  adminPassword: string,
+  carPassword: string,
+  carPinMode = true
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/auth/admin/setup', {
+    method: 'POST',
+    body: JSON.stringify({ adminPassword, carPassword, carPinMode }),
+  });
+}
+
+export function adminLogin(password: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/auth/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function adminLogout(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/auth/admin/logout', {
+    method: 'POST',
+  });
+}
+
+export function saveDeviceGoogleAuth(
+  cookie: string
+): Promise<{ ok: boolean; account?: GoogleAccountInfo | null; error?: string }> {
+  return request('/api/auth/device-google-auth', {
+    method: 'POST',
+    body: JSON.stringify({ cookie }),
+  });
+}
+
+export function verifyDeviceGoogleAuth(): Promise<{
+  ok: boolean;
+  account?: GoogleAccountInfo | null;
+  error?: string;
+}> {
+  return request('/api/auth/device-google-auth/verify', {
+    method: 'POST',
+  });
+}
+
+export function deleteDeviceGoogleAuth(): Promise<{ ok: boolean }> {
+  return request('/api/auth/device-google-auth', {
+    method: 'DELETE',
+  });
+}
+
+// ============================================================================
+// Music
+// ============================================================================
+
+export function getHome(continuation?: string): Promise<HomeResponse> {
+  const params = new URLSearchParams();
+  if (continuation) params.set('continuation', continuation);
+  const qs = params.toString();
+  return request<HomeResponse>(`/api/music/home${qs ? `?${qs}` : ''}`);
+}
+
+export function searchMusic(
+  q: string,
+  filter: SearchFilter = 'all'
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({ q, filter });
+  return request<SearchResponse>(`/api/music/search?${params.toString()}`);
+}
+
+export async function getSuggestions(q: string): Promise<string[]> {
+  const params = new URLSearchParams({ q });
+  const data = await request<string[] | { suggestions: string[] }>(
+    `/api/music/suggestions?${params.toString()}`
+  );
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.suggestions)) return data.suggestions;
+  return [];
+}
+
+export function getLibrary(): Promise<LibraryResponse> {
+  return request<LibraryResponse>('/api/music/library');
+}
+
+export function getHistory(options?: {
+  offset?: number;
+  limit?: number;
+  refresh?: boolean;
+}): Promise<HistoryResponse> {
+  const params = new URLSearchParams();
+  if (options?.offset !== undefined) params.set('offset', String(options.offset));
+  if (options?.limit !== undefined) params.set('limit', String(options.limit));
+  if (options?.refresh) params.set('refresh', '1');
+  const qs = params.toString();
+  return request<HistoryResponse>(`/api/music/history${qs ? `?${qs}` : ''}`);
+}
+
+export function getPlaylist(
+  id: string,
+  continuation?: string
+): Promise<PlaylistDetailResponse> {
+  const params = new URLSearchParams();
+  if (continuation) params.set('continuation', continuation);
+  const qs = params.toString();
+  return request<PlaylistDetailResponse>(
+    `/api/music/playlist/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`
+  );
+}
+
+export function getAlbum(id: string): Promise<PlaylistDetailResponse> {
+  return request<PlaylistDetailResponse>(
+    `/api/music/album/${encodeURIComponent(id)}`
+  );
+}
+
+export function getArtist(id: string): Promise<ArtistDetailResponse> {
+  return request<ArtistDetailResponse>(
+    `/api/music/artist/${encodeURIComponent(id)}`
+  );
+}
+
+export function getNextQueue(
+  videoId: string,
+  playlistId?: string
+): Promise<NextQueueResponse> {
+  const params = new URLSearchParams({ videoId });
+  if (playlistId) params.set('playlistId', playlistId);
+  return request<NextQueueResponse>(`/api/music/next?${params.toString()}`);
+}
+
+export type LikeStatus = 'like' | 'indifferent' | 'dislike';
+
+export function setLike(
+  videoId: string,
+  status: LikeStatus
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/music/like', {
+    method: 'POST',
+    body: JSON.stringify({ videoId, status }),
+  });
+}
+
+export function recordHistory(track: TrackItem): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/music/history', {
+    method: 'POST',
+    body: JSON.stringify({ track }),
+  });
+}
+
+export function preheatStream(videoId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/music/preheat/${encodeURIComponent(videoId)}`
+  );
+}
+
+export function getStreamUrl(videoId: string, retryAttempt = 0): string {
+  const base = `/api/stream/${encodeURIComponent(videoId)}`;
+  if (retryAttempt > 0) {
+    return `${base}?_retry=${retryAttempt}&_ts=${Date.now()}`;
+  }
+  return base;
+}
+
+export function getLyrics(track: TrackItem): Promise<LyricsResponse> {
+  const params = new URLSearchParams();
+  if (track.title) params.set('title', track.title);
+  const artist = formatArtists(track.artists);
+  if (artist && artist !== '未知歌手') params.set('artist', artist);
+  if (track.album?.name) params.set('album', track.album.name);
+  if (track.durationSec && track.durationSec > 0) {
+    params.set('duration', String(Math.round(track.durationSec)));
+  }
+  const qs = params.toString();
+  return request<LyricsResponse>(
+    `/api/lyrics/${encodeURIComponent(track.videoId)}${qs ? `?${qs}` : ''}`
+  );
+}
+
+// ============================================================================
+// Admin
+// ============================================================================
+
+export function getAdminOverview(): Promise<AdminOverviewResponse> {
+  return request<AdminOverviewResponse>('/api/admin/overview');
+}
+
+export function saveGoogleAuth(
+  cookie: string
+): Promise<{ ok: boolean; account?: GoogleAccountInfo | null; error?: string }> {
+  return request('/api/admin/google-auth', {
+    method: 'POST',
+    body: JSON.stringify({ cookie }),
+  });
+}
+
+export function verifyGoogleAuth(): Promise<{
+  ok: boolean;
+  valid?: boolean;
+  account?: GoogleAccountInfo | null;
+  error?: string;
+}> {
+  return request('/api/admin/google-auth/verify', {
+    method: 'POST',
+  });
+}
+
+export function deleteGoogleAuth(): Promise<{ ok: boolean }> {
+  return request('/api/admin/google-auth', {
+    method: 'DELETE',
+  });
+}
+
+export interface AdminSettingsUpdatePayload extends Partial<AppSettings> {
+  adminPassword?: string;
+  carPassword?: string;
+  newAdminPassword?: string;
+  newCarPassword?: string;
+  furiganaApiKey?: string;
+  clearFuriganaApiKey?: boolean;
+}
+
+export function updateAdminSettings(
+  payload: AdminSettingsUpdatePayload
+): Promise<{ ok: boolean; settings?: AppSettings }> {
+  return request('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testStream(videoId: string): Promise<StreamTestResponse> {
+  return request<StreamTestResponse>('/api/admin/test-stream', {
+    method: 'POST',
+    body: JSON.stringify({ videoId }),
+  });
+}
+
+export function testFurigana(payload: {
+  text?: string;
+  title?: string;
+  artist?: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  useProxy?: boolean;
+}): Promise<FuriganaTestResponse> {
+  return request<FuriganaTestResponse>('/api/admin/test-furigana', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function clearLyricsCache(): Promise<{ ok: boolean; cleared?: number }> {
+  return request('/api/admin/cache/lyrics', {
+    method: 'DELETE',
+  });
+}
+
+// ============================================================================
+// Multi-Device Sync & Follow Mode
+// ============================================================================
+
+export function getSyncDevices(): Promise<SyncDevicesResponse> {
+  return request<SyncDevicesResponse>('/api/sync/devices');
+}
+
+export function pushSyncState(
+  state: Omit<SyncDeviceState, 'updatedAt' | 'online'>
+): Promise<{ ok: boolean; serverTime: number; commands?: RemoteCommandPayload[] }> {
+  return request<{ ok: boolean; serverTime: number; commands?: RemoteCommandPayload[] }>(
+    '/api/sync/state',
+    {
+      method: 'POST',
+      body: JSON.stringify(state),
+    }
+  );
+}
+
+export function sendRemoteCommand(
+  payload: RemoteCommandPayload & { fromDeviceId?: string }
+): Promise<{ ok: boolean; delivered: boolean }> {
+  return request<{ ok: boolean; delivered: boolean }>('/api/sync/command', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSyncDevice(deviceId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/sync/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}

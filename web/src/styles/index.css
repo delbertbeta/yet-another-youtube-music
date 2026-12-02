@@ -1,0 +1,367 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+
+  /* 日间座舱 — 云雾冷白，通透无边框 */
+  --bg-canvas: #eceef2;
+  --bg-canvas-end: #eceef2;
+  --bg-sidebar: #eceef2;
+  --bg-dock: #eceef2;
+  --bg-nav-active: #ffffff;
+  --bg-search-pill: #e3e6ec;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #f2f4f7;
+  --bg-surface-hover: #e5e8ef;
+  --bg-surface-soft: rgba(20, 23, 31, 0.045);
+  --bg-input: #e3e6ec;
+
+  --border-hairline: rgba(20, 23, 31, 0.06);
+  --border-strong: rgba(20, 23, 31, 0.12);
+
+  --text-primary: #14171f;
+  --text-secondary: #68707d;
+  --text-muted: #9aa1ae;
+
+  --accent-primary: #14171f;
+  --accent-primary-fg: #ffffff;
+  --accent-brand: #e6172a;
+  --accent-brand-soft: rgba(230, 23, 42, 0.1);
+  --accent-brand-border: rgba(230, 23, 42, 0.22);
+  --accent-like: #ff3b4e;
+  --accent-like-soft: rgba(255, 59, 78, 0.1);
+  --accent-like-border: rgba(255, 59, 78, 0.24);
+
+  --accent-warn-bg: rgba(217, 119, 6, 0.1);
+  --accent-warn-border: rgba(217, 119, 6, 0.22);
+  --accent-warn-text: #b45309;
+  --accent-danger-bg: rgba(225, 29, 72, 0.08);
+  --accent-danger-border: rgba(225, 29, 72, 0.2);
+  --accent-danger-text: #be123c;
+  --accent-success-bg: rgba(0, 163, 108, 0.1);
+  --accent-success-border: rgba(0, 163, 108, 0.22);
+  --accent-success-text: #047857;
+
+  --nav-active-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  --card-shadow: 0 4px 18px rgba(15, 23, 42, 0.045);
+  --float-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  --cover-shadow: 0 20px 44px rgba(15, 23, 42, 0.18);
+
+  --slider-track: rgba(20, 23, 31, 0.12);
+  --slider-fill: #14171f;
+  --slider-thumb-bg: #14171f;
+  --slider-thumb-ring: rgba(20, 23, 31, 0.14);
+  --slider-thumb-shadow: 0 2px 8px rgba(15, 23, 42, 0.24);
+
+  --scrollbar-thumb: rgba(20, 23, 31, 0.14);
+  --scrollbar-thumb-hover: rgba(20, 23, 31, 0.26);
+
+  --hero-liked-bg: linear-gradient(130deg, #f6539a 0%, #e0276e 55%, #bd1c68 100%);
+  --hero-liked-icon-bg: rgba(255, 255, 255, 0.18);
+  --hero-liked-border: transparent;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 夜间座舱 — 深邃石墨暗灰，温和护眼 */
+  --bg-canvas: #111318;
+  --bg-canvas-end: #111318;
+  --bg-sidebar: #111318;
+  --bg-dock: #111318;
+  --bg-nav-active: #222630;
+  --bg-search-pill: rgba(255, 255, 255, 0.08);
+  --bg-surface: #191c24;
+  --bg-surface-elevated: #222630;
+  --bg-surface-hover: #2a2f3d;
+  --bg-surface-soft: rgba(255, 255, 255, 0.06);
+  --bg-input: rgba(255, 255, 255, 0.075);
+
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+
+  --text-primary: #f3f5f8;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+
+  --accent-primary: #f3f5f8;
+  --accent-primary-fg: #111318;
+  --accent-brand: #ff3b4e;
+  --accent-brand-soft: rgba(255, 59, 78, 0.14);
+  --accent-brand-border: rgba(255, 59, 78, 0.28);
+  --accent-like: #ff3b4e;
+  --accent-like-soft: rgba(255, 59, 78, 0.15);
+  --accent-like-border: rgba(255, 59, 78, 0.3);
+
+  --accent-warn-bg: rgba(245, 158, 11, 0.12);
+  --accent-warn-border: rgba(245, 158, 11, 0.25);
+  --accent-warn-text: #fcd34d;
+  --accent-danger-bg: rgba(244, 63, 94, 0.13);
+  --accent-danger-border: rgba(244, 63, 94, 0.28);
+  --accent-danger-text: #fda4af;
+  --accent-success-bg: rgba(0, 181, 120, 0.14);
+  --accent-success-border: rgba(0, 181, 120, 0.28);
+  --accent-success-text: #6ee7b7;
+
+  --nav-active-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --float-shadow: 0 16px 40px rgba(0, 0, 0, 0.44);
+  --cover-shadow: 0 24px 56px rgba(0, 0, 0, 0.56);
+
+  --slider-track: rgba(255, 255, 255, 0.16);
+  --slider-fill: #f3f5f8;
+  --slider-thumb-bg: #f3f5f8;
+  --slider-thumb-ring: rgba(255, 255, 255, 0.24);
+  --slider-thumb-shadow: 0 2px 10px rgba(0, 0, 0, 0.52);
+
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+
+  --hero-liked-bg: linear-gradient(130deg, #d83677 0%, #b51f5b 55%, #8d174d 100%);
+  --hero-liked-icon-bg: rgba(255, 255, 255, 0.15);
+  --hero-liked-border: transparent;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  touch-action: manipulation;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+::selection {
+  background-color: var(--accent-brand-soft);
+  color: var(--text-primary);
+}
+
+/* Seamless cockpit canvas */
+.cockpit-canvas {
+  background-color: var(--bg-canvas);
+}
+
+/* Clean borderless elevated card */
+.cockpit-card {
+  background-color: var(--bg-surface);
+  box-shadow: var(--card-shadow);
+}
+
+/* Smooth vertical fade mask for top-anchored immersive scrolling lyrics */
+.lyrics-fade-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 7%,
+    #000 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 7%,
+    #000 82%,
+    transparent 100%
+  );
+}
+
+/* Crisp non-overshooting pop transition for active lyric emphasis (decoupled from rAF wave translate) */
+.lyric-line-inner {
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Custom sleek automotive scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Full-screen player ultra-sleek translucent white seek slider */
+input[type="range"].player-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+}
+
+input[type="range"].player-slider:focus {
+  outline: none;
+}
+
+input[type="range"].player-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.92) var(--slider-progress, 0%),
+    rgba(255, 255, 255, 0.22) var(--slider-progress, 0%),
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  transition: height 0.16s ease;
+}
+
+input[type="range"].player-slider:hover::-webkit-slider-runnable-track,
+input[type="range"].player-slider:active::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+input[type="range"].player-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0;
+  margin-top: -4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: transform 0.16s ease, margin-top 0.16s ease;
+}
+
+input[type="range"].player-slider:hover::-webkit-slider-thumb,
+input[type="range"].player-slider:active::-webkit-slider-thumb {
+  margin-top: -3px;
+  transform: scale(1.35);
+}
+
+input[type="range"].player-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+input[type="range"].player-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.92);
+}
+
+input[type="range"].player-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: transform 0.16s ease;
+}
+
+input[type="range"].player-slider:active::-moz-range-thumb {
+  transform: scale(1.35);
+}
+
+/* Slow vinyl spin for bottom-left disc & player header avatar */
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-spin {
+  animation: vinyl-spin 24s linear infinite;
+}
+
+.vinyl-paused {
+  animation-play-state: paused;
+}
+
+/* Smooth 2-line mini lyrics upward glide */
+@keyframes lyric-glide-in {
+  from {
+    opacity: 0.35;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.lyric-glide {
+  animation: lyric-glide-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Lightweight playing equalizer animation (CSS transform only, GPU cheap) */
+@keyframes eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bar 0.9s ease-in-out infinite;
+}
+
+.eq-bar-2 {
+  animation-delay: 0.2s;
+}
+
+.eq-bar-3 {
+  animation-delay: 0.45s;
+}
+
+/* Japanese furigana (<ruby><rt>) typography for car cockpit legibility */
+.lyric-ruby {
+  ruby-position: over;
+  ruby-align: center;
+}
+
+.lyric-rt {
+  font-size: 0.44em;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  opacity: 0.82;
+  user-select: none;
+}

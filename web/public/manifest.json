@@ -1,0 +1,20 @@
+{
+  "name": "Yet Another YouTube Music",
+  "short_name": "Yet Another YouTube Music",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ECEEF2",
+  "theme_color": "#ECEEF2",
+  "icons": [
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

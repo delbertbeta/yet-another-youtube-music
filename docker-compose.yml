@@ -1,0 +1,21 @@
+services:
+  yet-another-youtube-music:
+    build: .
+    container_name: yet-another-youtube-music
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=3000
+      - HOST=0.0.0.0
+      - DATA_DIR=/app/data
+      # 可选：通过环境变量预设密码（不填则首次访问 /admin 页面引导设置）
+      # - ADMIN_PASSWORD=your-strong-admin-password
+      # - CAR_PASSWORD=1234
+      # 可选：自定义加密密钥（不填则自动生成并保存在 ./data/.secret）
+      # - APP_SECRET=
+      # 可选：出口代理（海外 VPS 直连保持注释即可）
+      # - HTTP_PROXY=
+    mem_limit: 512m
