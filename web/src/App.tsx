@@ -363,7 +363,7 @@ function AppContent() {
     return (
       <div className="min-h-full cockpit-canvas flex flex-col items-center justify-center gap-3.5 text-[var(--text-secondary)]">
         <Loader2 className="w-8 h-8 animate-spin text-[var(--accent-brand)]" />
-        <p className="text-[15px] font-medium tracking-wide">正在连接座舱音乐服务...</p>
+        <p className="text-[15px] font-medium tracking-wide">正在连接音乐服务...</p>
       </div>
     );
   }

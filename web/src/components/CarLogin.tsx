@@ -139,16 +139,13 @@ export function CarLogin({
               <h1 className="text-2xl md:text-3xl font-bold text-[var(--text-primary)] tracking-tight">
                 Yet Another YouTube Music
               </h1>
-              <p className="text-[var(--text-secondary)] text-[15px] mt-1">
-                YouTube Music 座舱端
-              </p>
             </div>
           </div>
 
           <div className="space-y-3.5">
             <div className="flex items-center justify-center md:justify-start gap-2 text-[var(--text-secondary)] text-sm font-medium">
               <Lock className="w-4 h-4 text-[var(--accent-brand)]" />
-              <span>请输入车机访问{usePinPad ? ' PIN 码' : '密码'}解锁</span>
+              <span>请输入访问{usePinPad ? ' PIN 码' : '密码'}解锁</span>
             </div>
 
             {error && (

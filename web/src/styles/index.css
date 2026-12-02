@@ -6,7 +6,7 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
 
-  /* 日间座舱 — 云雾冷白，通透无边框 */
+  /* 浅色主题 — 云雾冷白，通透无边框 */
   --bg-canvas: #eceef2;
   --bg-canvas-end: #eceef2;
   --bg-sidebar: #eceef2;
@@ -67,7 +67,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 夜间座舱 — 深邃石墨暗灰，温和护眼 */
+  /* 深色主题 — 深邃石墨暗灰，温和护眼 */
   --bg-canvas: #111318;
   --bg-canvas-end: #111318;
   --bg-sidebar: #111318;

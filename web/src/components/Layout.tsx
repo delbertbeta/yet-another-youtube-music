@@ -269,8 +269,8 @@ export function Layout({
             <button
               type="button"
               onClick={toggleTheme}
-              title={isDark ? '临时切换日间座舱' : '临时切换夜间座舱'}
-              aria-label={isDark ? '临时切换日间座舱' : '临时切换夜间座舱'}
+              title={isDark ? '切换浅色模式' : '切换深色模式'}
+              aria-label={isDark ? '切换浅色模式' : '切换深色模式'}
               className="w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] opacity-50 hover:opacity-100 active:scale-90 transition-all cursor-pointer"
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}

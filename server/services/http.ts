@@ -44,25 +44,51 @@ export function getProxyAgent(overrideProxy?: string): ProxyAgent | undefined {
   }
 }
 
+function isRequestLike(input: unknown): input is Request {
+  return (
+    typeof input === 'object' &&
+    input !== null &&
+    !(input instanceof URL) &&
+    typeof (input as { url?: unknown }).url === 'string'
+  );
+}
+
+function appendHeaders(target: Record<string, string>, source?: HeadersInit | null): void {
+  if (!source) return;
+  if (typeof (source as Headers).forEach === 'function') {
+    (source as Headers).forEach((value, key) => {
+      target[key] = value;
+    });
+  } else if (Array.isArray(source)) {
+    for (const [key, value] of source) {
+      target[key] = value;
+    }
+  } else {
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== undefined) {
+        target[key] = String(value);
+      }
+    }
+  }
+}
+
 export function createProxiedFetch(overrideProxy?: string): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const dispatcher = getProxyAgent(overrideProxy) ?? directAgent;
 
     // Always route through undici's fetch with enlarged maxHeaderSize (and ProxyAgent when configured).
-    // Convert standard Request if passed, preserving method/headers/body/signal.
+    // Use structural detection instead of `instanceof Request` because `@hono/node-server` patches globalThis.Request.
     let target: string | URL;
     const undiciInit: Record<string, unknown> = {
       dispatcher,
     };
 
-    if (input instanceof Request) {
+    if (isRequestLike(input)) {
       target = input.url;
       undiciInit.method = init?.method ?? input.method;
-      const mergedHeaders = new Headers(input.headers);
-      if (init?.headers) {
-        const extra = new Headers(init.headers);
-        extra.forEach((v, k) => mergedHeaders.set(k, v));
-      }
+      const mergedHeaders: Record<string, string> = {};
+      appendHeaders(mergedHeaders, input.headers);
+      appendHeaders(mergedHeaders, init?.headers);
       undiciInit.headers = mergedHeaders;
       if (init?.body !== undefined) {
         undiciInit.body = init.body;
@@ -75,7 +101,11 @@ export function createProxiedFetch(overrideProxy?: string): typeof fetch {
       target = input;
       if (init) {
         if (init.method) undiciInit.method = init.method;
-        if (init.headers) undiciInit.headers = init.headers;
+        if (init.headers) {
+          const headers: Record<string, string> = {};
+          appendHeaders(headers, init.headers);
+          undiciInit.headers = headers;
+        }
         if (init.body !== undefined) undiciInit.body = init.body;
         if (init.signal) undiciInit.signal = init.signal;
         if (init.redirect) undiciInit.redirect = init.redirect;
