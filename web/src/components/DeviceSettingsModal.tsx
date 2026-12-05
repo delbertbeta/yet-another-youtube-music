@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  HardDrive,
   KeyRound,
   Loader2,
   Lock,
@@ -10,17 +11,30 @@ import {
   RotateCcw,
   Settings,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { GoogleAccountInfo, GoogleAuthSource } from '../../../shared/types';
 import {
   deleteDeviceGoogleAuth,
+  invalidateClientLyricsCache,
   saveDeviceGoogleAuth,
   verifyDeviceGoogleAuth,
 } from '../lib/api';
+import {
+  clearLocalCache,
+  formatBytes,
+  getLocalCacheLimitMb,
+  getLocalCacheStats,
+  MAX_LOCAL_CACHE_LIMIT_MB,
+  MIN_LOCAL_CACHE_LIMIT_MB,
+  setLocalCacheLimitMb,
+  type LocalCacheStats,
+} from '../lib/localCache';
 import { useTheme, type ThemePreference } from '../store/theme';
 
 const UI_SCALE_PRESETS = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
+const CACHE_LIMIT_PRESETS_MB = [0, 200, 500, 1024, 2048];
 
 interface DeviceSettingsModalProps {
   open: boolean;
@@ -80,6 +94,29 @@ export function DeviceSettingsModal({
   const [cookieError, setCookieError] = useState<string | null>(null);
   const [cookieNotice, setCookieNotice] = useState<string | null>(null);
 
+  // Local LRU Cache state
+  const [cacheStats, setCacheStats] = useState<LocalCacheStats>(() => {
+    const limitMb = getLocalCacheLimitMb();
+    return {
+      supported: true,
+      limitMb,
+      limitBytes: limitMb * 1024 * 1024,
+      usedBytes: 0,
+      audioCount: 0,
+      lyricsCount: 0,
+    };
+  });
+  const [cacheLimitInput, setCacheLimitInput] = useState<string>(() =>
+    String(getLocalCacheLimitMb())
+  );
+  const [cacheBusy, setCacheBusy] = useState(false);
+
+  const refreshCacheStats = useCallback(async () => {
+    const stats = await getLocalCacheStats();
+    setCacheStats(stats);
+    setCacheLimitInput(String(stats.limitMb));
+  }, []);
+
   useEffect(() => {
     if (!open) {
       setEditingCookie(false);
@@ -88,14 +125,47 @@ export function DeviceSettingsModal({
       setCookieNotice(null);
       return;
     }
+    void refreshCacheStats();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, refreshCacheStats]);
 
   if (!open) return null;
+
+  const handleApplyCacheLimit = async (nextMb: number) => {
+    if (cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      const updated = await setLocalCacheLimitMb(nextMb);
+      setCacheStats(updated);
+      setCacheLimitInput(String(updated.limitMb));
+      if (updated.limitMb === 0) {
+        invalidateClientLyricsCache();
+      }
+    } finally {
+      setCacheBusy(false);
+    }
+  };
+
+  const handleClearLocalCache = async () => {
+    if (cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      invalidateClientLyricsCache();
+      const updated = await clearLocalCache();
+      setCacheStats(updated);
+    } finally {
+      setCacheBusy(false);
+    }
+  };
+
+  const cacheUsagePct =
+    cacheStats.limitBytes > 0
+      ? Math.min(100, Math.round((cacheStats.usedBytes / cacheStats.limitBytes) * 100))
+      : 0;
 
   const isDefaultScale =
     Math.abs(uiScale - 1) < 0.01 && Math.abs(uiScaleFullscreen - 1) < 0.01;
@@ -164,19 +234,19 @@ export function DeviceSettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-50 h-full w-full flex items-center justify-center p-2.5 sm:p-6 bg-black/50 backdrop-blur-sm overflow-hidden"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="device-settings-title"
     >
       <div
-        className="w-full max-w-xl max-h-[86vh] rounded-[26px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex flex-col overflow-hidden"
+        className="w-full max-w-xl max-h-full min-h-0 rounded-[24px] sm:rounded-[26px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex flex-col overflow-hidden"
         style={{ boxShadow: 'var(--float-shadow)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="shrink-0 px-5 sm:px-6 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+        <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
@@ -195,7 +265,7 @@ export function DeviceSettingsModal({
                 本机设置
               </h2>
               <p className="text-xs text-[var(--text-muted)] truncate">
-                以下外观与缩放配置仅保存在当前设备
+                以下外观、缩放与缓存配置仅保存在当前设备
               </p>
             </div>
           </div>
@@ -211,7 +281,10 @@ export function DeviceSettingsModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-5 space-y-6">
+        <div
+          className="flex-auto min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 sm:px-6 py-4 sm:py-5 space-y-5 sm:space-y-6"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
           {/* Section 1: Theme Preference */}
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -423,7 +496,157 @@ export function DeviceSettingsModal({
             </div>
           </section>
 
-          {/* Section 3: Per-Device YouTube Music Cookie Override */}
+          {/* Section 3: Local LRU Cache */}
+          <section className="space-y-3 pt-5 border-t border-[var(--border-hairline)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                    本地缓存（LRU）
+                  </h3>
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums"
+                    style={
+                      cacheStats.limitMb > 0
+                        ? {
+                            backgroundColor: 'var(--accent-brand-soft)',
+                            color: 'var(--accent-brand)',
+                          }
+                        : {
+                            backgroundColor: 'var(--bg-input)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                  >
+                    {cacheStats.limitMb > 0
+                      ? `${formatBytes(cacheStats.usedBytes)} / ${
+                          cacheStats.limitMb >= 1024
+                            ? `${(cacheStats.limitMb / 1024).toFixed(cacheStats.limitMb % 1024 === 0 ? 0 : 1)} GB`
+                            : `${cacheStats.limitMb} MB`
+                        }`
+                      : '已关闭'}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  在当前设备本地缓存播放过的音频与歌词，超出上限时按最近最少使用（LRU）自动清理。
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={cacheBusy || cacheStats.usedBytes === 0}
+                onClick={() => void handleClearLocalCache()}
+                className="h-8 px-2.5 rounded-lg bg-[var(--bg-input)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent-danger-text)] inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-35 shrink-0"
+              >
+                {cacheBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>清空缓存</span>
+              </button>
+            </div>
+
+            {!cacheStats.supported ? (
+              <p className="text-xs text-[var(--text-muted)] rounded-xl bg-[var(--bg-input)] border border-[var(--border-hairline)] px-3.5 py-2.5">
+                当前浏览器环境不支持 IndexedDB（可能处于无痕模式），本地缓存不可用。
+              </p>
+            ) : (
+              <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-hairline)] p-4 space-y-3.5">
+                {/* Usage progress bar */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                    <span className="tabular-nums">
+                      已缓存 {cacheStats.audioCount} 首音频 · {cacheStats.lyricsCount} 首歌词
+                    </span>
+                    {cacheStats.limitMb > 0 && (
+                      <span className="tabular-nums font-semibold">{cacheUsagePct}%</span>
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${cacheUsagePct}%`,
+                        backgroundColor: 'var(--accent-brand)',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Preset limit buttons */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CACHE_LIMIT_PRESETS_MB.map((presetMb) => {
+                    const isSelected = cacheStats.limitMb === presetMb;
+                    const label =
+                      presetMb === 0
+                        ? '关闭'
+                        : presetMb >= 1024
+                          ? `${presetMb / 1024} GB`
+                          : `${presetMb} MB`;
+                    return (
+                      <button
+                        key={`cache-${presetMb}`}
+                        type="button"
+                        disabled={cacheBusy}
+                        onClick={() => void handleApplyCacheLimit(presetMb)}
+                        className={`h-7 px-2.5 rounded-lg text-xs font-semibold tabular-nums transition-all cursor-pointer disabled:opacity-45 ${
+                          isSelected
+                            ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom MB input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = Number(cacheLimitInput);
+                    if (Number.isFinite(parsed)) {
+                      void handleApplyCacheLimit(parsed);
+                    }
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <label
+                    htmlFor="local-cache-limit-input"
+                    className="text-xs text-[var(--text-secondary)] shrink-0"
+                  >
+                    自定义上限 (MB)
+                  </label>
+                  <input
+                    id="local-cache-limit-input"
+                    type="number"
+                    min={MIN_LOCAL_CACHE_LIMIT_MB}
+                    max={MAX_LOCAL_CACHE_LIMIT_MB}
+                    step={50}
+                    value={cacheLimitInput}
+                    onChange={(e) => setCacheLimitInput(e.target.value)}
+                    className="w-24 h-8 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--accent-brand)] focus:outline-none text-xs font-semibold tabular-nums text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      cacheBusy ||
+                      !cacheLimitInput.trim() ||
+                      Number(cacheLimitInput) === cacheStats.limitMb
+                    }
+                    className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 text-xs font-semibold transition-all cursor-pointer disabled:opacity-35"
+                  >
+                    应用
+                  </button>
+                </form>
+              </div>
+            )}
+          </section>
+
+          {/* Section 4: Per-Device YouTube Music Cookie Override */}
           <section className="space-y-3 pt-5 border-t border-[var(--border-hairline)]">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -583,17 +806,17 @@ export function DeviceSettingsModal({
             </div>
           </section>
 
-          {/* Section 4: Lock Car */}
+          {/* Section 5: Lock Access */}
           <section className="pt-5 border-t border-[var(--border-hairline)]">
             <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-hairline)] p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  锁定车机
+                  锁定访问
                 </h3>
                 <p className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
                   {googleAccountName
-                    ? `当前账号：${googleAccountName}，锁定后需重新输入车机访问密码`
-                    : '退出当前访问状态，返回车机锁屏解锁页'}
+                    ? `当前账号：${googleAccountName}，锁定后需重新输入访问密码`
+                    : '退出当前访问状态，返回锁屏解锁页'}
                 </p>
               </div>
 

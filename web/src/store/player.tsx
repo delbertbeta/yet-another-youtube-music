@@ -9,10 +9,13 @@ import React, {
 } from 'react';
 import type { LyricsResponse, TrackItem } from '../../../shared/types';
 import {
+  getCachedLyricsClient,
   getLyrics,
   getNextQueue,
   getStreamUrl,
+  invalidateClientLyricsCache,
   preheatStream,
+  preloadLyrics,
   recordHistory,
   setLike,
 } from '../lib/api';
@@ -23,6 +26,11 @@ import {
   updateMediaSessionPosition,
 } from '../lib/mediaSession';
 import { formatArtists } from '../lib/format';
+import {
+  cacheAudioFromStream,
+  deleteCachedAudioBlob,
+  getCachedAudioBlob,
+} from '../lib/localCache';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -152,6 +160,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const loadedVideoIdRef = useRef<string | null>(null);
   const lyricsRequestIdRef = useRef(0);
   const autoRadioInFlightRef = useRef(false);
+  const nextShuffleIndexRef = useRef<number | null>(null);
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const bgCacheTimerRef = useRef<number | null>(null);
+  const bgCacheAbortRef = useRef<AbortController | null>(null);
+  const bgCachedVideoRef = useRef<string | null>(null);
 
   queueRef.current = queue;
   currentIndexRef.current = currentIndex;
@@ -190,6 +204,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
+    if (bgCacheTimerRef.current !== null) {
+      window.clearTimeout(bgCacheTimerRef.current);
+      bgCacheTimerRef.current = null;
+    }
+  }, []);
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+  }, []);
+
+  const cancelBgAudioCache = useCallback(() => {
+    if (bgCacheTimerRef.current !== null) {
+      window.clearTimeout(bgCacheTimerRef.current);
+      bgCacheTimerRef.current = null;
+    }
+    if (bgCacheAbortRef.current) {
+      bgCacheAbortRef.current.abort();
+      bgCacheAbortRef.current = null;
+    }
   }, []);
 
   const fetchLyricsForTrack = useCallback((track: TrackItem | null) => {
@@ -199,6 +235,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setLyricsLoading(false);
       return;
     }
+
+    // Instant 0ms display when lyrics were already preloaded into client memory cache
+    const cached = getCachedLyricsClient(track.videoId);
+    if (cached) {
+      setLyrics(cached);
+      setLyricsLoading(false);
+      return;
+    }
+
     setLyrics(null);
     setLyricsLoading(true);
     getLyrics(track)
@@ -225,10 +270,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshLyricsSilently = useCallback((videoId: string) => {
+    invalidateClientLyricsCache(videoId);
     const active = currentTrackRef.current;
     if (!active || active.videoId !== videoId) return;
     const reqId = ++lyricsRequestIdRef.current;
-    getLyrics(active)
+    getLyrics(active, { bypassCache: true })
       .then((res) => {
         if (
           lyricsRequestIdRef.current === reqId &&
@@ -255,12 +301,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const audio = audioRef.current;
       if (!audio) return;
 
+      const seq = ++loadSeqRef.current;
       clearTimers();
+      cancelBgAudioCache();
+      revokeActiveBlobUrl();
       retryCountRef.current = 0;
       setReconnectAttempt(0);
       setReconnecting(false);
       setError(null);
       preheatedForVideoRef.current = null;
+      bgCachedVideoRef.current = null;
       loadedVideoIdRef.current = track.videoId;
       lastKnownTimeRef.current = resumeFromSec;
       pendingSeekRef.current = resumeFromSec > 0 ? resumeFromSec : null;
@@ -272,24 +322,51 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       updateMediaSessionMetadata(track);
       fetchLyricsForTrack(track);
 
-      audio.src = getStreamUrl(track.videoId, 0);
-      audio.load();
-
       if (autoPlay) {
         setIsBuffering(true);
         recordHistory(track).catch(() => {});
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch((err) => {
-            if (err && err.name === 'AbortError') return;
-            // Autoplay might be blocked before user gesture
-            setIsPlaying(false);
-            setIsBuffering(false);
-          });
-        }
       }
+
+      const startPlaybackWithSrc = (src: string, isBlob: boolean) => {
+        if (loadSeqRef.current !== seq) {
+          if (isBlob) URL.revokeObjectURL(src);
+          return;
+        }
+        if (isBlob) {
+          activeBlobUrlRef.current = src;
+        }
+        audio.src = src;
+        audio.load();
+
+        if (autoPlay) {
+          const playPromise = audio.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch((err) => {
+              if (err && err.name === 'AbortError') return;
+              // Autoplay might be blocked before user gesture
+              setIsPlaying(false);
+              setIsBuffering(false);
+            });
+          }
+        }
+      };
+
+      // Check local IndexedDB LRU cache first for instant 0ms playback; fall back to network stream on miss
+      void getCachedAudioBlob(track.videoId)
+        .then((blob) => {
+          if (loadSeqRef.current !== seq) return;
+          if (blob) {
+            const blobUrl = URL.createObjectURL(blob);
+            startPlaybackWithSrc(blobUrl, true);
+          } else {
+            startPlaybackWithSrc(getStreamUrl(track.videoId, 0), false);
+          }
+        })
+        .catch(() => {
+          startPlaybackWithSrc(getStreamUrl(track.videoId, 0), false);
+        });
     },
-    [clearTimers, fetchLyricsForTrack]
+    [cancelBgAudioCache, clearTimers, fetchLyricsForTrack, revokeActiveBlobUrl]
   );
 
   const scheduleReconnect = useCallback(
@@ -337,16 +414,26 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     [clearTimers]
   );
 
-  const pickNextIndex = useCallback((): number | null => {
+  const peekNextIndex = useCallback((): number | null => {
     const q = queueRef.current;
     const idx = currentIndexRef.current;
     if (q.length === 0) return null;
 
     if (shuffleRef.current && q.length > 1) {
+      const preselected = nextShuffleIndexRef.current;
+      if (
+        preselected !== null &&
+        preselected >= 0 &&
+        preselected < q.length &&
+        preselected !== idx
+      ) {
+        return preselected;
+      }
       let candidate = Math.floor(Math.random() * q.length);
       if (candidate === idx) {
         candidate = (idx + 1) % q.length;
       }
+      nextShuffleIndexRef.current = candidate;
       return candidate;
     }
 
@@ -360,6 +447,70 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     return null;
   }, []);
+
+  const pickNextIndex = useCallback((): number | null => {
+    const nextIdx = peekNextIndex();
+    nextShuffleIndexRef.current = null;
+    return nextIdx;
+  }, [peekNextIndex]);
+
+  const queueTrackSignature = useMemo(
+    () => queue.map((t) => t.videoId).join(','),
+    [queue]
+  );
+
+  // Reset preselected shuffle target when track/queue order/mode changes and preload upcoming track lyrics
+  useEffect(() => {
+    nextShuffleIndexRef.current = null;
+    if (queueRef.current.length <= 1 || currentIndex < 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const q = queueRef.current;
+      const curIdx = currentIndexRef.current;
+      const curId = q[curIdx]?.videoId;
+      const targets: TrackItem[] = [];
+
+      const nextIdx = peekNextIndex();
+      if (nextIdx !== null && q[nextIdx] && q[nextIdx].videoId !== curId) {
+        targets.push(q[nextIdx]);
+      }
+
+      // In sequential playback (not shuffle / single-loop), also warm up the track after next
+      if (!shuffleRef.current && repeatRef.current !== 'one' && nextIdx !== null) {
+        const secondIdx =
+          nextIdx + 1 < q.length
+            ? nextIdx + 1
+            : repeatRef.current === 'all' && q.length > 2
+              ? 0
+              : null;
+        if (
+          secondIdx !== null &&
+          secondIdx !== curIdx &&
+          secondIdx !== nextIdx &&
+          q[secondIdx] &&
+          q[secondIdx].videoId !== curId
+        ) {
+          targets.push(q[secondIdx]);
+        }
+      }
+
+      if (targets.length === 0) return;
+
+      void (async () => {
+        for (const t of targets) {
+          if (cancelled) break;
+          await preloadLyrics(t);
+        }
+      })();
+    }, 650);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentTrack?.videoId, currentIndex, queueTrackSignature, shuffle, repeat, peekNextIndex]);
 
   const triggerAutoRadioAndAdvance = useCallback(async () => {
     const track = currentTrackRef.current;
@@ -663,6 +814,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           audio.load();
         }
         clearTimers();
+        cancelBgAudioCache();
+        revokeActiveBlobUrl();
         shouldPlayRef.current = false;
         loadedVideoIdRef.current = null;
         queueRef.current = [];
@@ -696,7 +849,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setQueue(updated);
       }
     },
-    [clearTimers, loadAndPlayTrack]
+    [cancelBgAudioCache, clearTimers, loadAndPlayTrack, revokeActiveBlobUrl]
   );
 
   const jumpToQueueIndex = useCallback(
@@ -783,6 +936,29 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setIsPlaying(true);
       setError(null);
       syncMediaSessionNow(true);
+
+      // Once streaming steadily (not already from local cache), cache the track into local LRU in background
+      const track = currentTrackRef.current;
+      if (
+        track &&
+        !activeBlobUrlRef.current &&
+        bgCachedVideoRef.current !== track.videoId &&
+        bgCacheTimerRef.current === null
+      ) {
+        const targetTrack = track;
+        bgCacheTimerRef.current = window.setTimeout(() => {
+          bgCacheTimerRef.current = null;
+          if (currentTrackRef.current?.videoId !== targetTrack.videoId) return;
+          bgCachedVideoRef.current = targetTrack.videoId;
+          const controller = new AbortController();
+          bgCacheAbortRef.current = controller;
+          void cacheAudioFromStream(
+            targetTrack,
+            getStreamUrl(targetTrack.videoId, 0),
+            controller.signal
+          );
+        }, 1500);
+      }
     };
 
     const onPause = () => {
@@ -824,16 +1000,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         updateMediaSessionPosition(dur, ct, audio.playbackRate || 1);
       }
 
-      // Next-track preheat when < 20s remaining or > 75% played
+      // Next-track stream & lyrics preheat when < 20s remaining or > 75% played
       if (dur > 10 && (dur - ct < 20 || ct / dur > 0.75)) {
         const q = queueRef.current;
-        const curIdx = currentIndexRef.current;
-        const nextIdx =
-          curIdx + 1 < q.length
-            ? curIdx + 1
-            : repeatRef.current === 'all' && q.length > 0
-              ? 0
-              : null;
+        const nextIdx = repeatRef.current === 'one' ? null : peekNextIndex();
         const nextTrack = nextIdx !== null ? q[nextIdx] : null;
         const currentId = currentTrackRef.current?.videoId;
         if (
@@ -842,7 +1012,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           preheatedForVideoRef.current !== nextTrack.videoId
         ) {
           preheatedForVideoRef.current = nextTrack.videoId;
-          preheatStream(nextTrack.videoId).catch(() => {});
+          void preloadLyrics(nextTrack);
+          preheatStream(nextTrack.videoId)
+            .then(() => {
+              // Warm next track's audio into local LRU cache so track transition starts in 0ms
+              void cacheAudioFromStream(nextTrack, getStreamUrl(nextTrack.videoId, 0));
+            })
+            .catch(() => {});
         }
       }
     };
@@ -872,7 +1048,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     const onError = () => {
       clearStallWatch();
-      if (!audio.src || !currentTrackRef.current) return;
+      const track = currentTrackRef.current;
+      if (!audio.src || !track) return;
+
+      // If a cached local blob failed to decode, evict it and fall back seamlessly to network stream
+      if (activeBlobUrlRef.current) {
+        revokeActiveBlobUrl();
+        void deleteCachedAudioBlob(track.videoId);
+        pendingSeekRef.current = lastKnownTimeRef.current > 1 ? lastKnownTimeRef.current : null;
+        audio.src = getStreamUrl(track.videoId, 0);
+        audio.load();
+        if (shouldPlayRef.current) {
+          const p = audio.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch((err) => {
+              if (err && err.name === 'AbortError') return;
+              scheduleReconnect('音频流错误');
+            });
+          }
+        }
+        return;
+      }
+
       if (shouldPlayRef.current) {
         scheduleReconnect('音频流错误');
       } else {
@@ -894,6 +1091,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       clearTimers();
+      cancelBgAudioCache();
+      revokeActiveBlobUrl();
       audio.pause();
       audio.removeEventListener('loadedmetadata', onLoadedMetadata);
       audio.removeEventListener('play', onPlay);
@@ -907,9 +1106,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       audio.removeEventListener('error', onError);
     };
   }, [
+    cancelBgAudioCache,
     clearTimers,
     loadAndPlayTrack,
+    peekNextIndex,
     pickNextIndex,
+    revokeActiveBlobUrl,
     scheduleReconnect,
     triggerAutoRadioAndAdvance,
   ]);

@@ -61,6 +61,7 @@ export interface NormalizedTrackQuery {
 }
 
 const normalizedQueryCache = new Map<string, NormalizedTrackQuery>();
+const inFlightLyricsByVideoId = new Map<string, Promise<LyricsResponse>>();
 
 export function clearLyricsMetaCache(): void {
   normalizedQueryCache.clear();
@@ -1524,11 +1525,6 @@ export async function getLyricsForTrack(params: LyricsLookupParams): Promise<Lyr
   const { videoId, forceRefresh } = params;
   const rawTitle = (params.title || '').trim();
   const rawArtist = (params.artist || '').trim();
-  const album = (params.album || '').trim() || undefined;
-  const durationSec =
-    typeof params.durationSec === 'number' && Number.isFinite(params.durationSec) && params.durationSec > 0
-      ? params.durationSec
-      : undefined;
 
   if (!forceRefresh) {
     const cached = getCachedLyrics(videoId);
@@ -1540,7 +1536,35 @@ export async function getLyricsForTrack(params: LyricsLookupParams): Promise<Lyr
       });
       return pending ? { ...cached, furiganaStatus: 'pending' } : cached;
     }
+
+    const existing = inFlightLyricsByVideoId.get(videoId);
+    if (existing) {
+      return existing;
+    }
   }
+
+  const task = computeLyricsForTrack(params);
+  if (!forceRefresh) {
+    inFlightLyricsByVideoId.set(videoId, task);
+  }
+  try {
+    return await task;
+  } finally {
+    if (!forceRefresh && inFlightLyricsByVideoId.get(videoId) === task) {
+      inFlightLyricsByVideoId.delete(videoId);
+    }
+  }
+}
+
+async function computeLyricsForTrack(params: LyricsLookupParams): Promise<LyricsResponse> {
+  const { videoId, forceRefresh } = params;
+  const rawTitle = (params.title || '').trim();
+  const rawArtist = (params.artist || '').trim();
+  const album = (params.album || '').trim() || undefined;
+  const durationSec =
+    typeof params.durationSec === 'number' && Number.isFinite(params.durationSec) && params.durationSec > 0
+      ? params.durationSec
+      : undefined;
 
   const priority = getSettings().lyricsPriority;
 

@@ -17,7 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import type { LyricsResponse, RemoteCommandAction, RemoteCommandPayload, SyncDeviceState } from '../../../shared/types';
-import { getLyrics } from '../lib/api';
+import {
+  getCachedLyricsClient,
+  getLyrics,
+  invalidateClientLyricsCache,
+  preloadLyrics,
+} from '../lib/api';
 import { formatArtists, formatTime } from '../lib/format';
 import {
   buildFullPlayerGradient,
@@ -225,12 +230,19 @@ export function FollowPlayer({
     }
   }, [queueOpen]);
 
-  // Fetch synced bilingual lyrics whenever followed track changes
+  // Fetch synced bilingual lyrics whenever followed track changes (with instant cache hit)
   useEffect(() => {
     const track = liveDevice?.currentTrack ?? null;
     const reqId = ++lyricsReqIdRef.current;
     if (!track) {
       setLyrics(null);
+      setLyricsLoading(false);
+      return;
+    }
+
+    const cached = getCachedLyricsClient(track.videoId);
+    if (cached) {
+      setLyrics(cached);
       setLyricsLoading(false);
       return;
     }
@@ -260,12 +272,34 @@ export function FollowPlayer({
       });
   }, [liveDevice?.currentTrack?.videoId]);
 
+  // Preload next track lyrics for followed device queue
+  useEffect(() => {
+    const q = liveDevice?.queue;
+    const curIdx = liveDevice?.currentIndex ?? -1;
+    if (!q || q.length <= 1 || curIdx < 0 || liveDevice?.repeat === 'one') return;
+    const nextIdx =
+      curIdx + 1 < q.length ? curIdx + 1 : liveDevice?.repeat === 'all' ? 0 : -1;
+    const nextTrack = nextIdx >= 0 ? q[nextIdx] : null;
+    if (!nextTrack || nextTrack.videoId === liveDevice?.currentTrack?.videoId) return;
+
+    const timer = window.setTimeout(() => {
+      void preloadLyrics(nextTrack);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [
+    liveDevice?.currentTrack?.videoId,
+    liveDevice?.currentIndex,
+    liveDevice?.queue,
+    liveDevice?.repeat,
+  ]);
+
   // Silently refresh lyrics when background furigana annotation finishes via SSE
   useEffect(() => {
     const track = liveDevice?.currentTrack ?? null;
     if (!track || !lastLyricsUpdated || lastLyricsUpdated.videoId !== track.videoId) return;
+    invalidateClientLyricsCache(track.videoId);
     const reqId = ++lyricsReqIdRef.current;
-    getLyrics(track)
+    getLyrics(track, { bypassCache: true })
       .then((res) => {
         if (lyricsReqIdRef.current === reqId) {
           setLyrics(res);

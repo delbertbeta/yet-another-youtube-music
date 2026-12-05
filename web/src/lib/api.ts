@@ -21,6 +21,11 @@ import type {
   TrackItem,
 } from '../../../shared/types';
 import { formatArtists } from './format';
+import {
+  deleteCachedLyricsIdb,
+  getCachedLyricsIdb,
+  setCachedLyricsIdb,
+} from './localCache';
 
 export class ApiError extends Error {
   status: number;
@@ -184,22 +189,128 @@ export function getHistory(options?: {
   return request<HistoryResponse>(`/api/music/history${qs ? `?${qs}` : ''}`);
 }
 
+const COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const COLLECTION_CACHE_MAX = 30;
+const LYRICS_CACHE_MAX = 80;
+
+const collectionCache = new Map<string, { data: PlaylistDetailResponse; ts: number }>();
+const collectionInFlight = new Map<string, Promise<PlaylistDetailResponse>>();
+const lyricsCache = new Map<string, LyricsResponse>();
+const lyricsInFlight = new Map<string, Promise<LyricsResponse>>();
+
+function collectionCacheKey(type: 'playlist' | 'album', id: string): string {
+  return `${type}:${id}`;
+}
+
+export function getCachedCollection(
+  type: 'playlist' | 'album',
+  id: string
+): PlaylistDetailResponse | undefined {
+  const key = collectionCacheKey(type, id);
+  const entry = collectionCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.ts > COLLECTION_CACHE_TTL_MS) {
+    collectionCache.delete(key);
+    return undefined;
+  }
+  return entry.data;
+}
+
+function setCachedCollection(
+  type: 'playlist' | 'album',
+  id: string,
+  data: PlaylistDetailResponse
+): void {
+  const key = collectionCacheKey(type, id);
+  if (collectionCache.has(key)) {
+    collectionCache.delete(key);
+  } else if (collectionCache.size >= COLLECTION_CACHE_MAX) {
+    const oldest = collectionCache.keys().next().value;
+    if (oldest !== undefined) collectionCache.delete(oldest);
+  }
+  collectionCache.set(key, { data, ts: Date.now() });
+}
+
+export function updateCachedCollection(
+  type: 'playlist' | 'album',
+  id: string,
+  data: PlaylistDetailResponse
+): void {
+  setCachedCollection(type, id, data);
+}
+
 export function getPlaylist(
   id: string,
-  continuation?: string
+  continuation?: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<PlaylistDetailResponse> {
+  if (!continuation) {
+    if (!options?.forceRefresh) {
+      const cached = getCachedCollection('playlist', id);
+      if (cached) return Promise.resolve(cached);
+      const pending = collectionInFlight.get(collectionCacheKey('playlist', id));
+      if (pending) return pending;
+    }
+
+    const key = collectionCacheKey('playlist', id);
+    const req = request<PlaylistDetailResponse>(
+      `/api/music/playlist/${encodeURIComponent(id)}`
+    ).then((data) => {
+      setCachedCollection('playlist', id, data);
+      return data;
+    });
+    collectionInFlight.set(key, req);
+    req.finally(() => {
+      if (collectionInFlight.get(key) === req) {
+        collectionInFlight.delete(key);
+      }
+    });
+    return req;
+  }
+
   const params = new URLSearchParams();
-  if (continuation) params.set('continuation', continuation);
-  const qs = params.toString();
+  params.set('continuation', continuation);
   return request<PlaylistDetailResponse>(
-    `/api/music/playlist/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`
+    `/api/music/playlist/${encodeURIComponent(id)}?${params.toString()}`
   );
 }
 
-export function getAlbum(id: string): Promise<PlaylistDetailResponse> {
-  return request<PlaylistDetailResponse>(
+export function getAlbum(
+  id: string,
+  options?: { forceRefresh?: boolean }
+): Promise<PlaylistDetailResponse> {
+  if (!options?.forceRefresh) {
+    const cached = getCachedCollection('album', id);
+    if (cached) return Promise.resolve(cached);
+    const pending = collectionInFlight.get(collectionCacheKey('album', id));
+    if (pending) return pending;
+  }
+
+  const key = collectionCacheKey('album', id);
+  const req = request<PlaylistDetailResponse>(
     `/api/music/album/${encodeURIComponent(id)}`
-  );
+  ).then((data) => {
+    setCachedCollection('album', id, data);
+    return data;
+  });
+  collectionInFlight.set(key, req);
+  req.finally(() => {
+    if (collectionInFlight.get(key) === req) {
+      collectionInFlight.delete(key);
+    }
+  });
+  return req;
+}
+
+export function preloadCollection(
+  type: 'playlist' | 'album',
+  id: string
+): Promise<PlaylistDetailResponse | null> {
+  if (!id) return Promise.resolve(null);
+  const cached = getCachedCollection(type, id);
+  if (cached) return Promise.resolve(cached);
+  const task = type === 'album' ? getAlbum(id) : getPlaylist(id);
+  return task.catch(() => null);
 }
 
 export function getArtist(id: string): Promise<ArtistDetailResponse> {
@@ -250,19 +361,82 @@ export function getStreamUrl(videoId: string, retryAttempt = 0): string {
   return base;
 }
 
-export function getLyrics(track: TrackItem): Promise<LyricsResponse> {
-  const params = new URLSearchParams();
-  if (track.title) params.set('title', track.title);
-  const artist = formatArtists(track.artists);
-  if (artist && artist !== '未知歌手') params.set('artist', artist);
-  if (track.album?.name) params.set('album', track.album.name);
-  if (track.durationSec && track.durationSec > 0) {
-    params.set('duration', String(Math.round(track.durationSec)));
+export function getCachedLyricsClient(videoId: string): LyricsResponse | undefined {
+  return lyricsCache.get(videoId);
+}
+
+export function invalidateClientLyricsCache(videoId?: string): void {
+  if (videoId) {
+    lyricsCache.delete(videoId);
+    void deleteCachedLyricsIdb(videoId);
+  } else {
+    lyricsCache.clear();
+    void deleteCachedLyricsIdb();
   }
-  const qs = params.toString();
-  return request<LyricsResponse>(
-    `/api/lyrics/${encodeURIComponent(track.videoId)}${qs ? `?${qs}` : ''}`
-  );
+}
+
+function setCachedLyricsClient(videoId: string, data: LyricsResponse): void {
+  if (lyricsCache.has(videoId)) {
+    lyricsCache.delete(videoId);
+  } else if (lyricsCache.size >= LYRICS_CACHE_MAX) {
+    const oldest = lyricsCache.keys().next().value;
+    if (oldest !== undefined) lyricsCache.delete(oldest);
+  }
+  lyricsCache.set(videoId, data);
+}
+
+export function getLyrics(
+  track: TrackItem,
+  options?: { bypassCache?: boolean }
+): Promise<LyricsResponse> {
+  const videoId = track.videoId;
+  if (!options?.bypassCache) {
+    const cached = lyricsCache.get(videoId);
+    if (cached) return Promise.resolve(cached);
+    const pending = lyricsInFlight.get(videoId);
+    if (pending) return pending;
+  }
+
+  const req = (async (): Promise<LyricsResponse> => {
+    if (!options?.bypassCache) {
+      const idbCached = await getCachedLyricsIdb(videoId);
+      if (idbCached && idbCached.furiganaStatus !== 'pending') {
+        setCachedLyricsClient(videoId, idbCached);
+        return idbCached;
+      }
+    }
+
+    const params = new URLSearchParams();
+    if (track.title) params.set('title', track.title);
+    const artist = formatArtists(track.artists);
+    if (artist && artist !== '未知歌手') params.set('artist', artist);
+    if (track.album?.name) params.set('album', track.album.name);
+    if (track.durationSec && track.durationSec > 0) {
+      params.set('duration', String(Math.round(track.durationSec)));
+    }
+    const qs = params.toString();
+    const res = await request<LyricsResponse>(
+      `/api/lyrics/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`
+    );
+    setCachedLyricsClient(videoId, res);
+    void setCachedLyricsIdb(videoId, res);
+    return res;
+  })();
+
+  lyricsInFlight.set(videoId, req);
+  req.finally(() => {
+    if (lyricsInFlight.get(videoId) === req) {
+      lyricsInFlight.delete(videoId);
+    }
+  });
+  return req;
+}
+
+export function preloadLyrics(track: TrackItem | null | undefined): Promise<LyricsResponse | null> {
+  if (!track?.videoId) return Promise.resolve(null);
+  const cached = lyricsCache.get(track.videoId);
+  if (cached) return Promise.resolve(cached);
+  return getLyrics(track).catch(() => null);
 }
 
 // ============================================================================
@@ -354,6 +528,7 @@ export function testJev(payload: {
 }
 
 export function clearLyricsCache(): Promise<{ ok: boolean; cleared?: number }> {
+  invalidateClientLyricsCache();
   return request('/api/admin/cache/lyrics', {
     method: 'DELETE',
   });

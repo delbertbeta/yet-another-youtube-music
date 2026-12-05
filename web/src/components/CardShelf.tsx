@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronRight, Disc3, Headphones, Play, User } from 'lucide-react';
 import type { CollectionItem, ShelfItem, TrackItem } from '../../../shared/types';
+import { preloadCollection } from '../lib/api';
 
 interface CardShelfProps {
   title: string;
@@ -28,10 +29,18 @@ function CoverTile({
 
   const isArtist = item.type === 'artist';
 
+  const handlePrefetch = () => {
+    if (item.type === 'playlist' || item.type === 'album') {
+      void preloadCollection(item.type, item.id);
+    }
+  };
+
   return (
     <button
       type="button"
       onClick={() => onSelect(item)}
+      onMouseEnter={handlePrefetch}
+      onFocus={handlePrefetch}
       className={`group flex flex-col cursor-pointer active:scale-[0.98] transition-transform ${
         isArtist ? 'text-center items-center' : 'text-left'
       }`}

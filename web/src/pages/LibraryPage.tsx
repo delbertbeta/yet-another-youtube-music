@@ -8,7 +8,7 @@ import {
   Settings,
 } from 'lucide-react';
 import type { CollectionItem, LibraryResponse } from '../../../shared/types';
-import { getLibrary } from '../lib/api';
+import { getLibrary, preloadCollection } from '../lib/api';
 import { usePlayer } from '../store/player';
 import { CardShelf } from '../components/CardShelf';
 import { TrackRow } from '../components/TrackRow';
@@ -47,6 +47,40 @@ export function LibraryPage({
   useEffect(() => {
     void loadLibrary();
   }, [loadLibrary]);
+
+  // Gently preload Liked Music & top playlists in background so opening playlists feels instant
+  useEffect(() => {
+    if (!data) return;
+    let cancelled = false;
+    const idsToPreload: string[] = [];
+    const seen = new Set<string>();
+    const addId = (pid?: string) => {
+      if (!pid || seen.has(pid)) return;
+      seen.add(pid);
+      idsToPreload.push(pid);
+    };
+
+    addId(data.likedPlaylistId || 'LM');
+    for (const pl of (data.playlists || []).slice(0, 3)) {
+      addId(pl.id);
+    }
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const pid of idsToPreload) {
+          if (cancelled) break;
+          await preloadCollection('playlist', pid);
+          if (cancelled) break;
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
+      })();
+    }, 500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [data]);
 
   if (loading && !data) {
     return (
@@ -122,6 +156,8 @@ export function LibraryPage({
       <button
         type="button"
         onClick={openLiked}
+        onMouseEnter={() => void preloadCollection('playlist', likedId)}
+        onFocus={() => void preloadCollection('playlist', likedId)}
         className="group relative w-full h-[100px] md:h-[126px] rounded-2xl overflow-hidden px-4 md:px-6 flex items-center justify-between gap-4 md:gap-5 text-left active:scale-[0.99] transition-transform cursor-pointer"
         style={{ background: 'var(--hero-liked-bg)' }}
       >

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,7 +10,13 @@ import {
   Shuffle,
 } from 'lucide-react';
 import type { PlaylistDetailResponse } from '../../../shared/types';
-import { getAlbum, getPlaylist } from '../lib/api';
+import {
+  getAlbum,
+  getCachedCollection,
+  getPlaylist,
+  preloadLyrics,
+  updateCachedCollection,
+} from '../lib/api';
 import { useInfiniteScroll } from '../lib/useInfiniteScroll';
 import { usePlayer } from '../store/player';
 import { TrackMetaLinks } from '../components/MetaLinks';
@@ -34,31 +40,109 @@ export function PlaylistPage({
   const { currentTrack, isPlaying, playTrack, startRadio, toggleLike } =
     usePlayer();
 
-  const [detail, setDetail] = useState<PlaylistDetailResponse | null>(null);
+  const [detail, setDetail] = useState<PlaylistDetailResponse | null>(
+    () => getCachedCollection(type, id) ?? null
+  );
   const [visibleCount, setVisibleCount] = useState(RENDER_CHUNK_SIZE);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedCollection(type, id));
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [coverError, setCoverError] = useState(false);
+  const prefetchedContinuationForRef = useRef<string | null>(null);
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setCoverError(false);
-    setVisibleCount(RENDER_CHUNK_SIZE);
-    try {
-      const res = type === 'album' ? await getAlbum(id) : await getPlaylist(id);
-      setDetail(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载歌单详情失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [id, type]);
+  const loadDetail = useCallback(
+    async (forceRefresh = false) => {
+      const cached = !forceRefresh ? getCachedCollection(type, id) : undefined;
+      if (cached) {
+        setDetail(cached);
+        setLoading(false);
+        setError(null);
+        setCoverError(false);
+        setVisibleCount(RENDER_CHUNK_SIZE);
+        return;
+      }
+
+      setLoading(true);
+      setError(null);
+      setCoverError(false);
+      setVisibleCount(RENDER_CHUNK_SIZE);
+      try {
+        const res =
+          type === 'album'
+            ? await getAlbum(id, { forceRefresh })
+            : await getPlaylist(id, undefined, { forceRefresh });
+        setDetail(res);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载歌单详情失败');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [id, type]
+  );
 
   useEffect(() => {
-    void loadDetail();
+    prefetchedContinuationForRef.current = null;
+    void loadDetail(false);
   }, [loadDetail]);
+
+  // Gently preload the first 2 tracks' lyrics + next playlist page once playlist opens
+  useEffect(() => {
+    if (!detail || detail.tracks.length === 0) return;
+    let cancelled = false;
+
+    const lyricTimer = window.setTimeout(() => {
+      const headTracks = detail.tracks.slice(0, 2);
+      void (async () => {
+        for (const t of headTracks) {
+          if (cancelled) break;
+          await preloadLyrics(t);
+        }
+      })();
+    }, 650);
+
+    // Preload 1 continuation page ahead for playlists so play-all / shuffle / scroll have more tracks ready
+    let pageTimer: number | null = null;
+    if (
+      type === 'playlist' &&
+      detail.continuation &&
+      detail.tracks.length <= 40 &&
+      prefetchedContinuationForRef.current !== `${id}:${detail.continuation}`
+    ) {
+      const cont = detail.continuation;
+      prefetchedContinuationForRef.current = `${id}:${cont}`;
+      pageTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        getPlaylist(id, cont)
+          .then((nextPage) => {
+            if (cancelled) return;
+            setDetail((prev) => {
+              if (!prev || prev.continuation !== cont) return prev;
+              const existingIds = new Set(prev.tracks.map((t) => t.videoId));
+              const fresh = nextPage.tracks.filter(
+                (t) => t.videoId && !existingIds.has(t.videoId)
+              );
+              const merged: PlaylistDetailResponse = {
+                ...prev,
+                tracks: [...prev.tracks, ...fresh],
+                continuation: fresh.length > 0 ? nextPage.continuation : undefined,
+              };
+              updateCachedCollection('playlist', id, merged);
+              return merged;
+            });
+          })
+          .catch(() => {
+            // Ignore background continuation prefetch errors
+          });
+      }, 450);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(lyricTimer);
+      if (pageTimer !== null) window.clearTimeout(pageTimer);
+    };
+  }, [detail, id, type]);
 
   const totalLoaded = detail?.tracks.length ?? 0;
   const hasMoreLocal = visibleCount < totalLoaded;
@@ -86,11 +170,13 @@ export function PlaylistPage({
           (t) => t.videoId && !existingIds.has(t.videoId)
         );
         const mergedTracks = [...prev.tracks, ...fresh];
-        return {
+        const merged: PlaylistDetailResponse = {
           ...prev,
           tracks: mergedTracks,
           continuation: fresh.length > 0 ? nextPage.continuation : undefined,
         };
+        updateCachedCollection('playlist', id, merged);
+        return merged;
       });
       setVisibleCount((c) => c + RENDER_CHUNK_SIZE);
     } catch {
@@ -143,7 +229,7 @@ export function PlaylistPage({
         <button
           type="button"
           disabled={loading}
-          onClick={() => void loadDetail()}
+          onClick={() => void loadDetail(true)}
           className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45"
         >
           <RefreshCw
@@ -166,7 +252,7 @@ export function PlaylistPage({
           <p className="text-base text-[var(--text-primary)]">{error}</p>
           <button
             type="button"
-            onClick={() => void loadDetail()}
+            onClick={() => void loadDetail(true)}
             className="h-11 px-6 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 font-semibold text-sm cursor-pointer"
           >
             重试
