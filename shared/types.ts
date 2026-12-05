@@ -163,10 +163,15 @@ export interface AppSettings {
   audioQuality: AudioQualityPreference;
   lyricsPriority: LyricSource[];
   lyricsOffsetMs: number;
+  llmApiBaseUrl: string;
+  llmModel: string;
+  llmUseProxy: boolean;
+  lyricsLlmNormalizeEnabled: boolean;
   furiganaEnabled: boolean;
-  furiganaApiBaseUrl: string;
-  furiganaModel: string;
-  furiganaUseProxy: boolean;
+  jevEnabled: boolean;
+  jevApiBaseUrl: string;
+  jevModel: string;
+  jevUseProxy: boolean;
   outboundProxy: string;
   carSessionDays: number;
   carPinMode: boolean;
@@ -239,6 +244,8 @@ export interface SyncDevicesResponse {
 export interface AdminOverviewResponse {
   googleAccount: GoogleAccountInfo | null;
   googleConfigured: boolean;
+  llmApiKeyConfigured: boolean;
+  jevApiKeyConfigured: boolean;
   furiganaApiKeyConfigured: boolean;
   settings: AppSettings;
   stats: {
@@ -255,6 +262,16 @@ export interface FuriganaTestResponse {
   ok: boolean;
   lines?: Array<{ text: string; segments?: LyricRubySegment[] }>;
   model?: string;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface JevTestResponse {
+  ok: boolean;
+  model?: string;
+  choice?: string;
+  score?: number;
+  confidence?: number;
   latencyMs: number;
   error?: string;
 }

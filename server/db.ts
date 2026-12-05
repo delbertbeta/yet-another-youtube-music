@@ -73,7 +73,9 @@ const KV_KEYS = {
   CAR_SESSION_VER: 'car_session_ver',
   GOOGLE_COOKIE_ENC: 'google_cookie_enc',
   GOOGLE_ACCOUNT_INFO: 'google_account_info',
-  FURIGANA_API_KEY_ENC: 'furigana_api_key_enc',
+  LLM_API_KEY_ENC: 'llm_api_key_enc',
+  FURIGANA_API_KEY_ENC: 'furigana_api_key_enc', // legacy fallback key
+  JEV_API_KEY_ENC: 'jev_api_key_enc',
   APP_SETTINGS: 'app_settings',
 } as const;
 
@@ -82,10 +84,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   audioQuality: 'high',
   lyricsPriority: ['netease', 'kugou', 'lrclib', 'ytm'],
   lyricsOffsetMs: 0,
+  llmApiBaseUrl: 'https://api.openai.com/v1',
+  llmModel: 'gpt-4.1-mini',
+  llmUseProxy: false,
+  lyricsLlmNormalizeEnabled: true,
   furiganaEnabled: false,
-  furiganaApiBaseUrl: 'https://api.openai.com/v1',
-  furiganaModel: 'gpt-4.1-mini',
-  furiganaUseProxy: false,
+  jevEnabled: true,
+  jevApiBaseUrl: 'https://api.typesafe.ai/v1/systemone',
+  jevModel: 'jev-latest',
+  jevUseProxy: false,
   outboundProxy: config.httpProxy || '',
   carSessionDays: 90,
   carPinMode: true,
@@ -349,29 +356,62 @@ export function deleteDeviceGoogleAuth(deviceToken: string): void {
   stmtDeviceAuthDelete.run(deviceToken);
 }
 
-// --- Furigana LLM API Key (Encrypted) ---
+// --- General LLM API Key (Encrypted, backward-compatible with legacy furigana key) ---
 
-export function getFuriganaApiKey(): string | null {
-  const enc = kvGet(KV_KEYS.FURIGANA_API_KEY_ENC);
+export function getLlmApiKey(): string | null {
+  const enc = kvGet(KV_KEYS.LLM_API_KEY_ENC) ?? kvGet(KV_KEYS.FURIGANA_API_KEY_ENC);
   if (!enc) return null;
   try {
     return decryptSecret(enc);
   } catch (err) {
-    console.error('[db] Failed to decrypt stored furigana API key:', err);
+    console.error('[db] Failed to decrypt stored LLM API key:', err);
     return null;
   }
 }
 
-export function setFuriganaApiKey(apiKey: string): void {
-  kvSet(KV_KEYS.FURIGANA_API_KEY_ENC, encryptSecret(apiKey.trim()));
-}
-
-export function clearFuriganaApiKey(): void {
+export function setLlmApiKey(apiKey: string): void {
+  kvSet(KV_KEYS.LLM_API_KEY_ENC, encryptSecret(apiKey.trim()));
   kvDelete(KV_KEYS.FURIGANA_API_KEY_ENC);
 }
 
-export function isFuriganaApiKeyConfigured(): boolean {
-  return kvGet(KV_KEYS.FURIGANA_API_KEY_ENC) !== null;
+export function clearLlmApiKey(): void {
+  kvDelete(KV_KEYS.LLM_API_KEY_ENC);
+  kvDelete(KV_KEYS.FURIGANA_API_KEY_ENC);
+}
+
+export function isLlmApiKeyConfigured(): boolean {
+  return kvGet(KV_KEYS.LLM_API_KEY_ENC) !== null || kvGet(KV_KEYS.FURIGANA_API_KEY_ENC) !== null;
+}
+
+// Legacy aliases kept for compatibility
+export const getFuriganaApiKey = getLlmApiKey;
+export const setFuriganaApiKey = setLlmApiKey;
+export const clearFuriganaApiKey = clearLlmApiKey;
+export const isFuriganaApiKeyConfigured = isLlmApiKeyConfigured;
+
+// --- Jev Scoring Model API Key (Encrypted) ---
+
+export function getJevApiKey(): string | null {
+  const enc = kvGet(KV_KEYS.JEV_API_KEY_ENC);
+  if (!enc) return null;
+  try {
+    return decryptSecret(enc);
+  } catch (err) {
+    console.error('[db] Failed to decrypt stored Jev API key:', err);
+    return null;
+  }
+}
+
+export function setJevApiKey(apiKey: string): void {
+  kvSet(KV_KEYS.JEV_API_KEY_ENC, encryptSecret(apiKey.trim()));
+}
+
+export function clearJevApiKey(): void {
+  kvDelete(KV_KEYS.JEV_API_KEY_ENC);
+}
+
+export function isJevApiKeyConfigured(): boolean {
+  return kvGet(KV_KEYS.JEV_API_KEY_ENC) !== null;
 }
 
 // --- App Settings ---
@@ -380,7 +420,13 @@ const VALID_CODECS = new Set<AudioCodecPreference>(['aac', 'opus', 'auto']);
 const VALID_QUALITIES = new Set<AudioQualityPreference>(['high', 'medium', 'low']);
 const VALID_LYRIC_SOURCES = new Set<LyricSource>(['netease', 'kugou', 'lrclib', 'ytm']);
 
-function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+type RawSettingsInput = Partial<AppSettings> & {
+  furiganaApiBaseUrl?: string;
+  furiganaModel?: string;
+  furiganaUseProxy?: boolean;
+};
+
+function sanitizeSettings(raw: RawSettingsInput | null | undefined): AppSettings {
   const base = { ...DEFAULT_SETTINGS };
   if (!raw || typeof raw !== 'object') {
     return base;
@@ -405,23 +451,58 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
   } else {
     base.lyricsOffsetMs = 0;
   }
+  const rawLlmBaseUrl =
+    typeof raw.llmApiBaseUrl === 'string'
+      ? raw.llmApiBaseUrl
+      : typeof raw.furiganaApiBaseUrl === 'string'
+        ? raw.furiganaApiBaseUrl
+        : undefined;
+  if (typeof rawLlmBaseUrl === 'string') {
+    const trimmedUrl = rawLlmBaseUrl.trim().replace(/\/+$/, '');
+    if (trimmedUrl && /^https?:\/\/.+/i.test(trimmedUrl)) {
+      base.llmApiBaseUrl = trimmedUrl;
+    } else if (!trimmedUrl) {
+      base.llmApiBaseUrl = DEFAULT_SETTINGS.llmApiBaseUrl;
+    }
+  }
+  const rawLlmModel =
+    typeof raw.llmModel === 'string'
+      ? raw.llmModel
+      : typeof raw.furiganaModel === 'string'
+        ? raw.furiganaModel
+        : undefined;
+  if (typeof rawLlmModel === 'string') {
+    const trimmedModel = rawLlmModel.trim();
+    base.llmModel = trimmedModel || DEFAULT_SETTINGS.llmModel;
+  }
+  if (typeof raw.llmUseProxy === 'boolean') {
+    base.llmUseProxy = raw.llmUseProxy;
+  } else if (typeof raw.furiganaUseProxy === 'boolean') {
+    base.llmUseProxy = raw.furiganaUseProxy;
+  }
+  if (typeof raw.lyricsLlmNormalizeEnabled === 'boolean') {
+    base.lyricsLlmNormalizeEnabled = raw.lyricsLlmNormalizeEnabled;
+  }
   if (typeof raw.furiganaEnabled === 'boolean') {
     base.furiganaEnabled = raw.furiganaEnabled;
   }
-  if (typeof raw.furiganaApiBaseUrl === 'string') {
-    const trimmedUrl = raw.furiganaApiBaseUrl.trim().replace(/\/+$/, '');
-    if (trimmedUrl && /^https?:\/\/.+/i.test(trimmedUrl)) {
-      base.furiganaApiBaseUrl = trimmedUrl;
-    } else if (!trimmedUrl) {
-      base.furiganaApiBaseUrl = DEFAULT_SETTINGS.furiganaApiBaseUrl;
+  if (typeof raw.jevEnabled === 'boolean') {
+    base.jevEnabled = raw.jevEnabled;
+  }
+  if (typeof raw.jevApiBaseUrl === 'string') {
+    const trimmedJevUrl = raw.jevApiBaseUrl.trim().replace(/\/+$/, '');
+    if (trimmedJevUrl && /^https?:\/\/.+/i.test(trimmedJevUrl)) {
+      base.jevApiBaseUrl = trimmedJevUrl;
+    } else if (!trimmedJevUrl) {
+      base.jevApiBaseUrl = DEFAULT_SETTINGS.jevApiBaseUrl;
     }
   }
-  if (typeof raw.furiganaModel === 'string') {
-    const trimmedModel = raw.furiganaModel.trim();
-    base.furiganaModel = trimmedModel || DEFAULT_SETTINGS.furiganaModel;
+  if (typeof raw.jevModel === 'string') {
+    const trimmedJevModel = raw.jevModel.trim();
+    base.jevModel = trimmedJevModel || DEFAULT_SETTINGS.jevModel;
   }
-  if (typeof raw.furiganaUseProxy === 'boolean') {
-    base.furiganaUseProxy = raw.furiganaUseProxy;
+  if (typeof raw.jevUseProxy === 'boolean') {
+    base.jevUseProxy = raw.jevUseProxy;
   }
   if (typeof raw.outboundProxy === 'string') {
     base.outboundProxy = raw.outboundProxy.trim();

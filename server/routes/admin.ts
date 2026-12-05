@@ -2,23 +2,28 @@ import { Hono } from 'hono';
 import type { AdminOverviewResponse, AppSettings } from '../../shared/types.js';
 import { issueSessionCookie, requireAdmin } from '../auth.js';
 import {
-  clearFuriganaApiKey,
   clearGoogleAuth,
+  clearJevApiKey,
+  clearLlmApiKey,
   clearLyricsCache,
   getGoogleAccount,
   getLyricsCacheCount,
   getPlayHistoryCount,
   getSettings,
-  isFuriganaApiKeyConfigured,
   isGoogleConfigured,
+  isJevApiKeyConfigured,
+  isLlmApiKeyConfigured,
   setAdminPassword,
   setCarPassword,
-  setFuriganaApiKey,
   setGoogleAccount,
   setGoogleCookie,
+  setJevApiKey,
+  setLlmApiKey,
   updateSettings,
 } from '../db.js';
 import { clearFuriganaFailureCache, testFuriganaAnnotation } from '../services/furigana.js';
+import { testJevConnection } from '../services/jev.js';
+import { clearLyricsMetaCache } from '../services/lyrics.js';
 import { clearStreamCache, getStreamCacheSize, testStream } from '../services/stream.js';
 import { broadcastSettings } from '../services/sync.js';
 import { extractCookieString, resetInnertube, verifyAndGetAccount } from '../services/ytm.js';
@@ -32,10 +37,13 @@ adminRoutes.use('*', requireAdmin);
 
 adminRoutes.get('/overview', (c) => {
   const mem = process.memoryUsage();
+  const llmKeyConfigured = isLlmApiKeyConfigured();
   const response: AdminOverviewResponse = {
     googleAccount: getGoogleAccount(),
     googleConfigured: isGoogleConfigured(),
-    furiganaApiKeyConfigured: isFuriganaApiKeyConfigured(),
+    llmApiKeyConfigured: llmKeyConfigured,
+    jevApiKeyConfigured: isJevApiKeyConfigured(),
+    furiganaApiKeyConfigured: llmKeyConfigured,
     settings: getSettings(),
     stats: {
       uptimeSec: Math.floor(process.uptime()),
@@ -135,8 +143,15 @@ adminRoutes.put('/settings', async (c) => {
     adminPassword?: unknown;
     newCarPassword?: unknown;
     carPassword?: unknown;
+    llmApiKey?: unknown;
+    clearLlmApiKey?: unknown;
     furiganaApiKey?: unknown;
     clearFuriganaApiKey?: unknown;
+    furiganaApiBaseUrl?: unknown;
+    furiganaModel?: unknown;
+    furiganaUseProxy?: unknown;
+    jevApiKey?: unknown;
+    clearJevApiKey?: unknown;
   };
 
   const prevSettings = getSettings();
@@ -166,17 +181,33 @@ adminRoutes.put('/settings', async (c) => {
 
   if (nextCarPw) {
     if (nextCarPw.length < 4) {
-      return c.json({ error: '新车机访问密码长度至少为 4 位' }, 400);
+      return c.json({ error: '新访问密码长度至少为 4 位' }, 400);
     }
     setCarPassword(nextCarPw);
   }
 
-  if (body.clearFuriganaApiKey === true) {
-    clearFuriganaApiKey();
+  const shouldClearLlmKey = body.clearLlmApiKey === true || body.clearFuriganaApiKey === true;
+  const nextLlmKey =
+    typeof body.llmApiKey === 'string' && body.llmApiKey.trim()
+      ? body.llmApiKey.trim()
+      : typeof body.furiganaApiKey === 'string' && body.furiganaApiKey.trim()
+        ? body.furiganaApiKey.trim()
+        : '';
+
+  if (shouldClearLlmKey) {
+    clearLlmApiKey();
     clearFuriganaFailureCache();
-  } else if (typeof body.furiganaApiKey === 'string' && body.furiganaApiKey.trim()) {
-    setFuriganaApiKey(body.furiganaApiKey.trim());
+    clearLyricsMetaCache();
+  } else if (nextLlmKey) {
+    setLlmApiKey(nextLlmKey);
     clearFuriganaFailureCache();
+    clearLyricsMetaCache();
+  }
+
+  if (body.clearJevApiKey === true) {
+    clearJevApiKey();
+  } else if (typeof body.jevApiKey === 'string' && body.jevApiKey.trim()) {
+    setJevApiKey(body.jevApiKey.trim());
   }
 
   const settingsPatch: Partial<AppSettings> = {};
@@ -184,10 +215,33 @@ adminRoutes.put('/settings', async (c) => {
   if (body.audioQuality !== undefined) settingsPatch.audioQuality = body.audioQuality;
   if (body.lyricsPriority !== undefined) settingsPatch.lyricsPriority = body.lyricsPriority;
   if (body.lyricsOffsetMs !== undefined) settingsPatch.lyricsOffsetMs = body.lyricsOffsetMs;
+
+  if (body.llmApiBaseUrl !== undefined) {
+    settingsPatch.llmApiBaseUrl = body.llmApiBaseUrl;
+  } else if (typeof body.furiganaApiBaseUrl === 'string') {
+    settingsPatch.llmApiBaseUrl = body.furiganaApiBaseUrl;
+  }
+  if (body.llmModel !== undefined) {
+    settingsPatch.llmModel = body.llmModel;
+  } else if (typeof body.furiganaModel === 'string') {
+    settingsPatch.llmModel = body.furiganaModel;
+  }
+  if (body.llmUseProxy !== undefined) {
+    settingsPatch.llmUseProxy = body.llmUseProxy;
+  } else if (typeof body.furiganaUseProxy === 'boolean') {
+    settingsPatch.llmUseProxy = body.furiganaUseProxy;
+  }
+
+  if (body.lyricsLlmNormalizeEnabled !== undefined) {
+    settingsPatch.lyricsLlmNormalizeEnabled = body.lyricsLlmNormalizeEnabled;
+  }
   if (body.furiganaEnabled !== undefined) settingsPatch.furiganaEnabled = body.furiganaEnabled;
-  if (body.furiganaApiBaseUrl !== undefined) settingsPatch.furiganaApiBaseUrl = body.furiganaApiBaseUrl;
-  if (body.furiganaModel !== undefined) settingsPatch.furiganaModel = body.furiganaModel;
-  if (body.furiganaUseProxy !== undefined) settingsPatch.furiganaUseProxy = body.furiganaUseProxy;
+
+  if (body.jevEnabled !== undefined) settingsPatch.jevEnabled = body.jevEnabled;
+  if (body.jevApiBaseUrl !== undefined) settingsPatch.jevApiBaseUrl = body.jevApiBaseUrl;
+  if (body.jevModel !== undefined) settingsPatch.jevModel = body.jevModel;
+  if (body.jevUseProxy !== undefined) settingsPatch.jevUseProxy = body.jevUseProxy;
+
   if (body.outboundProxy !== undefined) settingsPatch.outboundProxy = body.outboundProxy;
   if (body.carSessionDays !== undefined) settingsPatch.carSessionDays = body.carSessionDays;
   if (body.carPinMode !== undefined) settingsPatch.carPinMode = body.carPinMode;
@@ -198,11 +252,12 @@ adminRoutes.put('/settings', async (c) => {
 
   if (
     updated.furiganaEnabled !== prevSettings.furiganaEnabled ||
-    updated.furiganaApiBaseUrl !== prevSettings.furiganaApiBaseUrl ||
-    updated.furiganaModel !== prevSettings.furiganaModel ||
-    updated.furiganaUseProxy !== prevSettings.furiganaUseProxy
+    updated.llmApiBaseUrl !== prevSettings.llmApiBaseUrl ||
+    updated.llmModel !== prevSettings.llmModel ||
+    updated.llmUseProxy !== prevSettings.llmUseProxy
   ) {
     clearFuriganaFailureCache();
+    clearLyricsMetaCache();
   }
 
   if (updated.outboundProxy !== prevSettings.outboundProxy) {
@@ -281,8 +336,27 @@ adminRoutes.post('/test-furigana', async (c) => {
   return c.json(result);
 });
 
+adminRoutes.post('/test-jev', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    apiBaseUrl?: unknown;
+    apiKey?: unknown;
+    model?: unknown;
+    useProxy?: unknown;
+  };
+
+  const result = await testJevConnection({
+    apiBaseUrl: typeof body.apiBaseUrl === 'string' ? body.apiBaseUrl : undefined,
+    apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+    model: typeof body.model === 'string' ? body.model : undefined,
+    useProxy: typeof body.useProxy === 'boolean' ? body.useProxy : undefined,
+  });
+
+  return c.json(result);
+});
+
 adminRoutes.delete('/cache/lyrics', (c) => {
   const cleared = clearLyricsCache();
   clearFuriganaFailureCache();
+  clearLyricsMetaCache();
   return c.json({ ok: true, cleared });
 });

@@ -7,6 +7,7 @@ import type {
   GoogleAccountInfo,
   HistoryResponse,
   HomeResponse,
+  JevTestResponse,
   LibraryResponse,
   LyricsResponse,
   NextQueueResponse,
@@ -303,8 +304,10 @@ export interface AdminSettingsUpdatePayload extends Partial<AppSettings> {
   carPassword?: string;
   newAdminPassword?: string;
   newCarPassword?: string;
-  furiganaApiKey?: string;
-  clearFuriganaApiKey?: boolean;
+  llmApiKey?: string;
+  clearLlmApiKey?: boolean;
+  jevApiKey?: string;
+  clearJevApiKey?: boolean;
 }
 
 export function updateAdminSettings(
@@ -333,6 +336,18 @@ export function testFurigana(payload: {
   useProxy?: boolean;
 }): Promise<FuriganaTestResponse> {
   return request<FuriganaTestResponse>('/api/admin/test-furigana', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testJev(payload: {
+  apiBaseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  useProxy?: boolean;
+}): Promise<JevTestResponse> {
+  return request<JevTestResponse>('/api/admin/test-jev', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

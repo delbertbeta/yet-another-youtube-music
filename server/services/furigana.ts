@@ -6,12 +6,20 @@ import type {
 } from '../../shared/types.js';
 import {
   getCachedLyrics,
-  getFuriganaApiKey,
+  getLlmApiKey,
   getSettings,
   setCachedLyrics,
 } from '../db.js';
-import { proxiedFetch } from './http.js';
+import {
+  callLlmResponsesJson,
+  getActiveLlmConfig,
+  type LlmRuntimeConfig,
+  resolveResponsesEndpoint,
+} from './llm.js';
 import { broadcastLyricsUpdated } from './sync.js';
+
+export { resolveResponsesEndpoint };
+export type FuriganaRuntimeConfig = LlmRuntimeConfig;
 
 const CACHE_HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const REQUEST_TIMEOUT_MS = 45_000;
@@ -26,27 +34,6 @@ const VALID_RUBY_RE = /^[\u3040-\u309F\u30FC・\s]+$/;
 
 const inFlightByVideoId = new Map<string, Promise<void>>();
 const recentFailedAtByVideoId = new Map<string, number>();
-
-export interface FuriganaRuntimeConfig {
-  apiBaseUrl: string;
-  apiKey: string;
-  model: string;
-  useProxy: boolean;
-}
-
-export function resolveResponsesEndpoint(rawBaseUrl: string): string {
-  const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) {
-    return 'https://api.openai.com/v1/responses';
-  }
-  if (/\/responses$/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/\/v1$/i.test(trimmed)) {
-    return `${trimmed}/responses`;
-  }
-  return `${trimmed}/v1/responses`;
-}
 
 export function containsJapaneseForFurigana(lines: Array<{ text: string }>): boolean {
   let kanaCount = 0;
@@ -141,56 +128,6 @@ export function normalizeAndValidateSegments(
   return hasAnyRuby ? parsed : undefined;
 }
 
-function extractOutputText(data: unknown): string {
-  if (!data || typeof data !== 'object') return '';
-  const root = data as Record<string, unknown>;
-  if (typeof root.output_text === 'string' && root.output_text.trim()) {
-    return root.output_text.trim();
-  }
-
-  const output = root.output;
-  if (Array.isArray(output)) {
-    const chunks: string[] = [];
-    for (const item of output) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      if (obj.type === 'message' && Array.isArray(obj.content)) {
-        for (const part of obj.content) {
-          if (!part || typeof part !== 'object') continue;
-          const p = part as Record<string, unknown>;
-          if (
-            (p.type === 'output_text' || p.type === 'text') &&
-            typeof p.text === 'string'
-          ) {
-            chunks.push(p.text);
-          }
-        }
-      }
-    }
-    if (chunks.length > 0) {
-      return chunks.join('').trim();
-    }
-  }
-
-  return '';
-}
-
-function parseJsonLoose(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const firstBrace = candidate.indexOf('{');
-    const lastBrace = candidate.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
-    }
-    throw new Error('模型返回内容不是有效的 JSON');
-  }
-}
-
 const FURIGANA_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -236,51 +173,23 @@ const FURIGANA_INSTRUCTIONS = [
 async function requestFuriganaBatch(
   uniqueTexts: string[],
   context: { title?: string; artist?: string },
-  cfg: FuriganaRuntimeConfig,
+  cfg: LlmRuntimeConfig,
 ): Promise<Map<string, LyricRubySegment[]>> {
-  const endpoint = resolveResponsesEndpoint(cfg.apiBaseUrl);
-  const fetcher = cfg.useProxy ? proxiedFetch : globalThis.fetch;
-
   const inputPayload = {
     ...(context.title ? { title: context.title } : {}),
     ...(context.artist ? { artist: context.artist } : {}),
     lines: uniqueTexts.map((text, idx) => ({ i: idx, text })),
   };
 
-  const res = await fetcher(endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${cfg.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: cfg.model,
-      instructions: FURIGANA_INSTRUCTIONS,
-      input: JSON.stringify(inputPayload),
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'japanese_lyrics_furigana',
-          strict: true,
-          schema: FURIGANA_SCHEMA,
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const parsed = await callLlmResponsesJson<Record<string, unknown>>({
+    instructions: FURIGANA_INSTRUCTIONS,
+    input: JSON.stringify(inputPayload),
+    schemaName: 'japanese_lyrics_furigana',
+    schema: FURIGANA_SCHEMA,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    cfg,
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Responses API HTTP ${res.status}: ${errText.slice(0, 240) || res.statusText}`);
-  }
-
-  const json = (await res.json()) as unknown;
-  const outputText = extractOutputText(json);
-  if (!outputText) {
-    throw new Error('Responses API 未返回文本内容');
-  }
-
-  const parsed = parseJsonLoose(outputText) as Record<string, unknown>;
   const rawItems = Array.isArray(parsed?.items)
     ? parsed.items
     : Array.isArray(parsed?.lines)
@@ -309,7 +218,7 @@ async function requestFuriganaBatch(
 export async function annotateUniqueLines(
   texts: string[],
   context: { title?: string; artist?: string },
-  cfg: FuriganaRuntimeConfig,
+  cfg: LlmRuntimeConfig,
 ): Promise<Map<string, LyricRubySegment[]>> {
   const deduped: string[] = [];
   const seen = new Set<string>();
@@ -333,17 +242,10 @@ export async function annotateUniqueLines(
   return merged;
 }
 
-export function getActiveFuriganaConfig(): FuriganaRuntimeConfig | null {
+export function getActiveFuriganaConfig(): LlmRuntimeConfig | null {
   const settings = getSettings();
   if (!settings.furiganaEnabled) return null;
-  const apiKey = getFuriganaApiKey();
-  if (!apiKey) return null;
-  return {
-    apiBaseUrl: settings.furiganaApiBaseUrl,
-    apiKey,
-    model: settings.furiganaModel,
-    useProxy: settings.furiganaUseProxy,
-  };
+  return getActiveLlmConfig();
 }
 
 export function clearFuriganaFailureCache(): void {
@@ -397,9 +299,10 @@ export function maybeScheduleFurigana(
 
       // Re-read cache in case lyrics were refreshed/cleared while LLM was running
       const latestCached = getCachedLyrics(videoId);
-      const base = latestCached && latestCached.synced && latestCached.lines.length > 0
-        ? latestCached
-        : lyrics;
+      const base =
+        latestCached && latestCached.synced && latestCached.lines.length > 0
+          ? latestCached
+          : lyrics;
 
       const enrichedLines: LyricLine[] = base.lines.map((line) => {
         const segments = segMap.get(line.text);
@@ -439,17 +342,17 @@ export async function testFuriganaAnnotation(params: {
   const startedAt = Date.now();
   const settings = getSettings();
 
-  const apiKey = params.apiKey?.trim() || getFuriganaApiKey() || '';
-  const apiBaseUrl = params.apiBaseUrl?.trim() || settings.furiganaApiBaseUrl;
-  const model = params.model?.trim() || settings.furiganaModel;
+  const apiKey = params.apiKey?.trim() || getLlmApiKey() || '';
+  const apiBaseUrl = params.apiBaseUrl?.trim() || settings.llmApiBaseUrl;
+  const model = params.model?.trim() || settings.llmModel;
   const useProxy =
-    typeof params.useProxy === 'boolean' ? params.useProxy : settings.furiganaUseProxy;
+    typeof params.useProxy === 'boolean' ? params.useProxy : settings.llmUseProxy;
 
   if (!apiKey) {
     return {
       ok: false,
       latencyMs: Date.now() - startedAt,
-      error: '请先填写并保存 API Key（或在测试前输入 API Key）',
+      error: '请先填写并保存大语言模型 API Key（或在测试前输入 API Key）',
     };
   }
 

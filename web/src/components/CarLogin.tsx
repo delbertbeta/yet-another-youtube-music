@@ -273,7 +273,7 @@ export function CarLogin({
               className="space-y-4 bg-[var(--bg-surface-elevated)] rounded-2xl p-6"
             >
               <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                车机访问密码
+                访问密码
               </label>
               <input
                 type="password"

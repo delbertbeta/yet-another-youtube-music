@@ -29,6 +29,7 @@ import type {
   AudioQualityPreference,
   AuthStatusResponse,
   FuriganaTestResponse,
+  JevTestResponse,
   LyricSource,
   StreamTestResponse,
 } from '../../../shared/types';
@@ -42,6 +43,7 @@ import {
   getStreamUrl,
   saveGoogleAuth,
   testFurigana,
+  testJev,
   testStream,
   updateAdminSettings,
   verifyGoogleAuth,
@@ -112,19 +114,31 @@ export function AdminPage({
   const [lyricsPriority, setLyricsPriority] =
     useState<LyricSource[]>(DEFAULT_LYRICS_ORDER);
   const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
+  // General LLM Service
+  const [llmApiBaseUrl, setLlmApiBaseUrl] = useState('https://api.openai.com/v1');
+  const [llmModel, setLlmModel] = useState('gpt-4.1-mini');
+  const [llmUseProxy, setLlmUseProxy] = useState(false);
+  const [llmApiKey, setLlmApiKey] = useState('');
+  const [llmApiKeyConfigured, setLlmApiKeyConfigured] = useState(false);
+  const [clearLlmKeyPending, setClearLlmKeyPending] = useState(false);
+  const [lyricsLlmNormalizeEnabled, setLyricsLlmNormalizeEnabled] = useState(true);
   const [furiganaEnabled, setFuriganaEnabled] = useState(false);
-  const [furiganaApiBaseUrl, setFuriganaApiBaseUrl] = useState('https://api.openai.com/v1');
-  const [furiganaModel, setFuriganaModel] = useState('gpt-4.1-mini');
-  const [furiganaUseProxy, setFuriganaUseProxy] = useState(false);
-  const [furiganaApiKey, setFuriganaApiKey] = useState('');
-  const [furiganaApiKeyConfigured, setFuriganaApiKeyConfigured] = useState(false);
-  const [clearFuriganaKeyPending, setClearFuriganaKeyPending] = useState(false);
   const [furiganaTestText, setFuriganaTestText] = useState(
     '夢ならばどれほどよかったでしょう\n未だにあなたのことを夢にみる'
   );
   const [furiganaTestBusy, setFuriganaTestBusy] = useState(false);
   const [furiganaTestResult, setFuriganaTestResult] =
     useState<FuriganaTestResponse | null>(null);
+  // Jev Lyrics Scoring Model
+  const [jevEnabled, setJevEnabled] = useState(true);
+  const [jevApiBaseUrl, setJevApiBaseUrl] = useState('https://api.typesafe.ai/v1/systemone');
+  const [jevModel, setJevModel] = useState('jev-latest');
+  const [jevUseProxy, setJevUseProxy] = useState(false);
+  const [jevApiKey, setJevApiKey] = useState('');
+  const [jevApiKeyConfigured, setJevApiKeyConfigured] = useState(false);
+  const [clearJevKeyPending, setClearJevKeyPending] = useState(false);
+  const [jevTestBusy, setJevTestBusy] = useState(false);
+  const [jevTestResult, setJevTestResult] = useState<JevTestResponse | null>(null);
   const [outboundProxy, setOutboundProxy] = useState('');
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
@@ -154,14 +168,31 @@ export function AdminPage({
           ? clampLyricsOffsetMs(data.settings.lyricsOffsetMs)
           : 0
       );
-      setFuriganaEnabled(Boolean(data.settings.furiganaEnabled));
-      setFuriganaApiBaseUrl(
-        data.settings.furiganaApiBaseUrl || 'https://api.openai.com/v1'
+      setLlmApiBaseUrl(
+        data.settings.llmApiBaseUrl || 'https://api.openai.com/v1'
       );
-      setFuriganaModel(data.settings.furiganaModel || 'gpt-4.1-mini');
-      setFuriganaUseProxy(Boolean(data.settings.furiganaUseProxy));
-      setFuriganaApiKeyConfigured(Boolean(data.furiganaApiKeyConfigured));
-      setClearFuriganaKeyPending(false);
+      setLlmModel(data.settings.llmModel || 'gpt-4.1-mini');
+      setLlmUseProxy(Boolean(data.settings.llmUseProxy));
+      setLlmApiKeyConfigured(
+        Boolean(data.llmApiKeyConfigured ?? data.furiganaApiKeyConfigured)
+      );
+      setClearLlmKeyPending(false);
+      setLyricsLlmNormalizeEnabled(
+        typeof data.settings.lyricsLlmNormalizeEnabled === 'boolean'
+          ? data.settings.lyricsLlmNormalizeEnabled
+          : true
+      );
+      setFuriganaEnabled(Boolean(data.settings.furiganaEnabled));
+      setJevEnabled(
+        typeof data.settings.jevEnabled === 'boolean' ? data.settings.jevEnabled : true
+      );
+      setJevApiBaseUrl(
+        data.settings.jevApiBaseUrl || 'https://api.typesafe.ai/v1/systemone'
+      );
+      setJevModel(data.settings.jevModel || 'jev-latest');
+      setJevUseProxy(Boolean(data.settings.jevUseProxy));
+      setJevApiKeyConfigured(Boolean(data.jevApiKeyConfigured));
+      setClearJevKeyPending(false);
       setOutboundProxy(data.settings.outboundProxy || '');
     } catch (err) {
       setBanner({
@@ -196,7 +227,7 @@ export function AdminPage({
     const handleSetup = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!setupAdminPwd.trim() || !setupCarPwd.trim()) {
-        setSetupError('请填写管理员密码和车机解锁密码');
+        setSetupError('请填写管理员密码和访问解锁密码');
         return;
       }
       setSetupLoading(true);
@@ -244,7 +275,7 @@ export function AdminPage({
                 首次初始化向导
               </h1>
               <p className="text-sm text-[var(--text-secondary)]">
-                配置 Yet Another YouTube Music 管理后台与车机解锁凭证
+                配置 Yet Another YouTube Music 管理后台与访问解锁凭证
               </p>
             </div>
           </div>
@@ -278,17 +309,17 @@ export function AdminPage({
 
             <div className="space-y-1.5">
               <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                车机端解锁 PIN / 密码
+                播放器访问 PIN / 密码
               </label>
               <input
                 type="text"
                 value={setupCarPwd}
                 onChange={(e) => setSetupCarPwd(e.target.value)}
-                placeholder="例如：1234 或 6 位纯数字（方便车机触摸输入）"
+                placeholder="例如：1234 或 6 位纯数字（方便触摸屏快速输入）"
                 className={`${inputCls} h-12 px-4`}
               />
               <p className="text-xs text-[var(--text-muted)]">
-                若设置为纯数字并开启 PIN 模式，车机将直接显示大号 3×4 数字按键。
+                若设置为纯数字并开启 PIN 模式，登录页将直接显示大号 3×4 数字按键。
               </p>
             </div>
 
@@ -298,7 +329,7 @@ export function AdminPage({
                   启用数字 PIN 键盘模式
                 </p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  推荐在纯数字密码时开启，车机点击更轻松
+                  推荐在纯数字密码时开启，触屏点击更轻松
                 </p>
               </div>
               <input
@@ -387,7 +418,7 @@ export function AdminPage({
               className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              车机端
+              返回播放器
             </button>
           </div>
 
@@ -509,16 +540,26 @@ export function AdminPage({
         audioQuality,
         lyricsPriority,
         lyricsOffsetMs: clampLyricsOffsetMs(lyricsOffsetMs),
+        llmApiBaseUrl: llmApiBaseUrl.trim(),
+        llmModel: llmModel.trim(),
+        llmUseProxy,
+        lyricsLlmNormalizeEnabled,
         furiganaEnabled,
-        furiganaApiBaseUrl: furiganaApiBaseUrl.trim(),
-        furiganaModel: furiganaModel.trim(),
-        furiganaUseProxy,
+        jevEnabled,
+        jevApiBaseUrl: jevApiBaseUrl.trim(),
+        jevModel: jevModel.trim(),
+        jevUseProxy,
         outboundProxy: outboundProxy.trim(),
       };
-      if (clearFuriganaKeyPending) {
-        payload.clearFuriganaApiKey = true;
-      } else if (furiganaApiKey.trim()) {
-        payload.furiganaApiKey = furiganaApiKey.trim();
+      if (clearLlmKeyPending) {
+        payload.clearLlmApiKey = true;
+      } else if (llmApiKey.trim()) {
+        payload.llmApiKey = llmApiKey.trim();
+      }
+      if (clearJevKeyPending) {
+        payload.clearJevApiKey = true;
+      } else if (jevApiKey.trim()) {
+        payload.jevApiKey = jevApiKey.trim();
       }
       if (newCarPassword.trim()) {
         payload.carPassword = newCarPassword.trim();
@@ -531,8 +572,10 @@ export function AdminPage({
       await updateAdminSettings(payload);
       setNewCarPassword('');
       setNewAdminPassword('');
-      setFuriganaApiKey('');
-      setClearFuriganaKeyPending(false);
+      setLlmApiKey('');
+      setClearLlmKeyPending(false);
+      setJevApiKey('');
+      setClearJevKeyPending(false);
       showToast('success', '设置已保存生效');
       await Promise.all([loadOverview(), onRefreshAuth()]);
     } catch (err) {
@@ -549,10 +592,10 @@ export function AdminPage({
     try {
       const res = await testFurigana({
         text: furiganaTestText,
-        apiBaseUrl: furiganaApiBaseUrl.trim() || undefined,
-        apiKey: furiganaApiKey.trim() || undefined,
-        model: furiganaModel.trim() || undefined,
-        useProxy: furiganaUseProxy,
+        apiBaseUrl: llmApiBaseUrl.trim() || undefined,
+        apiKey: llmApiKey.trim() || undefined,
+        model: llmModel.trim() || undefined,
+        useProxy: llmUseProxy,
       });
       setFuriganaTestResult(res);
     } catch (err) {
@@ -563,6 +606,29 @@ export function AdminPage({
       });
     } finally {
       setFuriganaTestBusy(false);
+    }
+  };
+
+  const handleTestJev = async () => {
+    if (jevTestBusy) return;
+    setJevTestBusy(true);
+    setJevTestResult(null);
+    try {
+      const res = await testJev({
+        apiBaseUrl: jevApiBaseUrl.trim() || undefined,
+        apiKey: jevApiKey.trim() || undefined,
+        model: jevModel.trim() || undefined,
+        useProxy: jevUseProxy,
+      });
+      setJevTestResult(res);
+    } catch (err) {
+      setJevTestResult({
+        ok: false,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : '测试请求失败',
+      });
+    } finally {
+      setJevTestBusy(false);
     }
   };
 
@@ -660,7 +726,7 @@ export function AdminPage({
             className={secondaryBtnCls}
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>返回车机端</span>
+            <span>返回播放器</span>
           </button>
 
           <button
@@ -915,10 +981,10 @@ export function AdminPage({
           <div className="flex items-center justify-between gap-4">
             <div>
               <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
-                车机访问与播放设置
+                访问与播放设置
               </h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                调整车机解锁方式、音频流编码、歌词源优先级与出站代理
+                调整访问解锁方式、音频流编码、歌词匹配、AI 服务与出站代理
               </p>
             </div>
             {overviewLoading && (
@@ -930,13 +996,13 @@ export function AdminPage({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                修改车机 PIN / 密码（留空不修改）
+                修改访问 PIN / 密码（留空不修改）
               </label>
               <input
                 type="text"
                 value={newCarPassword}
                 onChange={(e) => setNewCarPassword(e.target.value)}
-                placeholder="输入新车机解锁码..."
+                placeholder="输入新访问解锁码..."
                 className={inputCls}
               />
             </div>
@@ -960,7 +1026,7 @@ export function AdminPage({
                   数字 PIN 键盘模式
                 </p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  车机登录页默认显示大号数字键盘
+                  登录页默认显示大号数字键盘
                 </p>
               </div>
               <input
@@ -973,7 +1039,7 @@ export function AdminPage({
 
             <div className="space-y-1.5">
               <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                车机免登录保持天数
+                免登录保持天数
               </label>
               <input
                 type="number"
@@ -999,7 +1065,7 @@ export function AdminPage({
                 }
                 className={inputCls}
               >
-                <option value="aac">AAC (m4a, 车机兼容性最佳推荐)</option>
+                <option value="aac">AAC (m4a, 兼容性最佳推荐)</option>
                 <option value="opus">Opus (webm, 更省流量)</option>
                 <option value="auto">自动选择</option>
               </select>
@@ -1091,7 +1157,7 @@ export function AdminPage({
                     歌词时间轴偏移量（±500ms）
                   </span>
                   <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    用于补偿车机蓝牙音频延迟或歌词节奏偏差；负值延后歌词、正值提前歌词，保存后实时同步到车机。
+                    用于补偿蓝牙音频延迟或歌词节奏偏差；负值延后歌词、正值提前歌词，保存后实时同步到客户端。
                   </p>
                 </div>
                 <span
@@ -1166,18 +1232,18 @@ export function AdminPage({
               </div>
             </div>
 
-            {/* Japanese Lyrics Furigana (OpenAI Responses API) */}
+            {/* General LLM Service (OpenAI Responses API) */}
             <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-hairline)] p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      日文歌词假名标注（AI Responses API）
+                      通用大语言模型服务（AI Responses API）
                     </span>
                     <span
                       className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
                       style={
-                        furiganaApiKeyConfigured && !clearFuriganaKeyPending
+                        llmApiKeyConfigured && !clearLlmKeyPending
                           ? {
                               backgroundColor: 'var(--accent-success-bg)',
                               color: 'var(--accent-success-text)',
@@ -1188,25 +1254,15 @@ export function AdminPage({
                             }
                       }
                     >
-                      {furiganaApiKeyConfigured && !clearFuriganaKeyPending
+                      {llmApiKeyConfigured && !clearLlmKeyPending
                         ? 'Key 已配置'
                         : '未配置 Key'}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    检测到日文同步歌词时后台异步标注汉字振假名并缓存，开关状态实时同步到车机（独立于翻译按钮，不影响中文/英文歌）。
+                    统一的大语言模型服务配置，供歌词搜索前歌名/歌手规范化、日文歌词假名标注等能力共用；未配置或调用失败时自动降级为本地规则处理。
                   </p>
                 </div>
-
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={furiganaEnabled}
-                    onChange={(e) => setFuriganaEnabled(e.target.checked)}
-                    className="w-5 h-5 accent-[var(--accent-brand)]"
-                  />
-                  <span>启用标注</span>
-                </label>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1216,8 +1272,8 @@ export function AdminPage({
                   </label>
                   <input
                     type="text"
-                    value={furiganaApiBaseUrl}
-                    onChange={(e) => setFuriganaApiBaseUrl(e.target.value)}
+                    value={llmApiBaseUrl}
+                    onChange={(e) => setLlmApiBaseUrl(e.target.value)}
                     placeholder="https://api.openai.com/v1"
                     className={`${inputCls} font-mono text-xs`}
                   />
@@ -1229,8 +1285,8 @@ export function AdminPage({
                   </label>
                   <input
                     type="text"
-                    value={furiganaModel}
-                    onChange={(e) => setFuriganaModel(e.target.value)}
+                    value={llmModel}
+                    onChange={(e) => setLlmModel(e.target.value)}
                     placeholder="gpt-4.1-mini"
                     className={`${inputCls} font-mono text-xs`}
                   />
@@ -1241,22 +1297,22 @@ export function AdminPage({
                     <label className="block text-xs font-medium text-[var(--text-secondary)]">
                       API Key（AES-256-GCM 加密存储）
                     </label>
-                    {furiganaApiKeyConfigured && !clearFuriganaKeyPending && (
+                    {llmApiKeyConfigured && !clearLlmKeyPending && (
                       <button
                         type="button"
                         onClick={() => {
-                          setFuriganaApiKey('');
-                          setClearFuriganaKeyPending(true);
+                          setLlmApiKey('');
+                          setClearLlmKeyPending(true);
                         }}
                         className="text-xs font-medium text-[var(--accent-danger-text)] hover:underline cursor-pointer"
                       >
                         标记清除已存 Key
                       </button>
                     )}
-                    {clearFuriganaKeyPending && (
+                    {clearLlmKeyPending && (
                       <button
                         type="button"
-                        onClick={() => setClearFuriganaKeyPending(false)}
+                        onClick={() => setClearLlmKeyPending(false)}
                         className="text-xs font-medium text-[var(--accent-brand)] hover:underline cursor-pointer"
                       >
                         撤销清除
@@ -1265,15 +1321,15 @@ export function AdminPage({
                   </div>
                   <input
                     type="password"
-                    value={furiganaApiKey}
+                    value={llmApiKey}
                     onChange={(e) => {
-                      setFuriganaApiKey(e.target.value);
-                      if (e.target.value.trim()) setClearFuriganaKeyPending(false);
+                      setLlmApiKey(e.target.value);
+                      if (e.target.value.trim()) setClearLlmKeyPending(false);
                     }}
                     placeholder={
-                      clearFuriganaKeyPending
+                      clearLlmKeyPending
                         ? '保存后将清除已存 API Key（或输入新 Key 覆盖）'
-                        : furiganaApiKeyConfigured
+                        : llmApiKeyConfigured
                           ? '已加密保存，留空不修改；输入新 Key 将覆盖'
                           : 'sk-...'
                     }
@@ -1285,18 +1341,55 @@ export function AdminPage({
               <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={furiganaUseProxy}
-                  onChange={(e) => setFuriganaUseProxy(e.target.checked)}
+                  checked={llmUseProxy}
+                  onChange={(e) => setLlmUseProxy(e.target.checked)}
                   className="w-4 h-4 accent-[var(--accent-brand)]"
                 />
                 <span>通过下方配置的出站代理请求该接口</span>
               </label>
 
+              {/* LLM Feature Toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[var(--border-hairline)]">
+                <label className="flex items-start justify-between gap-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] px-3.5 py-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      歌词搜索前歌名 / 歌手智能预处理
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                      繁转简、罗马音歌手转原名、去除多余括号与罗马拼音（保留 xxx version 等版本括号）。
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={lyricsLlmNormalizeEnabled}
+                    onChange={(e) => setLyricsLlmNormalizeEnabled(e.target.checked)}
+                    className="w-4.5 h-4.5 mt-0.5 shrink-0 accent-[var(--accent-brand)]"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] px-3.5 py-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      日文歌词假名标注
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                      检测到日文同步歌词时后台异步标注汉字振假名并缓存，开关状态实时同步到客户端。
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={furiganaEnabled}
+                    onChange={(e) => setFuriganaEnabled(e.target.checked)}
+                    className="w-4.5 h-4.5 mt-0.5 shrink-0 accent-[var(--accent-brand)]"
+                  />
+                </label>
+              </div>
+
               {/* Inline Furigana Live Tester */}
               <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--text-secondary)]">
-                    测试假名标注预览
+                    测试大模型连接（假名标注预览）
                   </span>
                   <button
                     type="button"
@@ -1309,7 +1402,7 @@ export function AdminPage({
                     ) : (
                       <Play className="w-3.5 h-3.5 text-[var(--accent-brand)] fill-current" />
                     )}
-                    <span>{furiganaTestBusy ? '标注中...' : '测试标注'}</span>
+                    <span>{furiganaTestBusy ? '测试中...' : '测试标注'}</span>
                   </button>
                 </div>
 
@@ -1372,6 +1465,190 @@ export function AdminPage({
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Jev Lyrics Scoring Model (TypeSafe AI System One) */}
+            <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-hairline)] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Jev 歌词候选打分模型（TypeSafe AI System One）
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                      style={
+                        jevApiKeyConfigured && !clearJevKeyPending
+                          ? {
+                              backgroundColor: 'var(--accent-success-bg)',
+                              color: 'var(--accent-success-text)',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-surface)',
+                              color: 'var(--text-muted)',
+                            }
+                      }
+                    >
+                      {jevApiKeyConfigured && !clearJevKeyPending
+                        ? 'Key 已配置'
+                        : '未配置 Key'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                    并发召回网易云、酷狗、LRCLIB 候选歌词后，由 Jev 综合歌名、歌手、版本、时长与歌词内容打分选优；未配置或超时时自动降级为本地启发式打分。
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={jevEnabled}
+                    onChange={(e) => setJevEnabled(e.target.checked)}
+                    className="w-5 h-5 accent-[var(--accent-brand)]"
+                  />
+                  <span>启用打分</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Jev API Endpoint
+                  </label>
+                  <input
+                    type="text"
+                    value={jevApiBaseUrl}
+                    onChange={(e) => setJevApiBaseUrl(e.target.value)}
+                    placeholder="https://api.typesafe.ai/v1/systemone"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    模型名称
+                  </label>
+                  <input
+                    type="text"
+                    value={jevModel}
+                    onChange={(e) => setJevModel(e.target.value)}
+                    placeholder="jev-latest"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                      Jev API Key（AES-256-GCM 加密存储）
+                    </label>
+                    {jevApiKeyConfigured && !clearJevKeyPending && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJevApiKey('');
+                          setClearJevKeyPending(true);
+                        }}
+                        className="text-xs font-medium text-[var(--accent-danger-text)] hover:underline cursor-pointer"
+                      >
+                        标记清除已存 Key
+                      </button>
+                    )}
+                    {clearJevKeyPending && (
+                      <button
+                        type="button"
+                        onClick={() => setClearJevKeyPending(false)}
+                        className="text-xs font-medium text-[var(--accent-brand)] hover:underline cursor-pointer"
+                      >
+                        撤销清除
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={jevApiKey}
+                    onChange={(e) => {
+                      setJevApiKey(e.target.value);
+                      if (e.target.value.trim()) setClearJevKeyPending(false);
+                    }}
+                    placeholder={
+                      clearJevKeyPending
+                        ? '保存后将清除已存 Jev API Key（或输入新 Key 覆盖）'
+                        : jevApiKeyConfigured
+                          ? '已加密保存，留空不修改；输入新 Key 将覆盖'
+                          : 'apikey_...'
+                    }
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={jevUseProxy}
+                    onChange={(e) => setJevUseProxy(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--accent-brand)]"
+                  />
+                  <span>通过下方配置的出站代理请求该接口</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={jevTestBusy}
+                  onClick={() => void handleTestJev()}
+                  className="h-8 px-3.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  {jevTestBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-brand)]" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-[var(--accent-brand)] fill-current" />
+                  )}
+                  <span>{jevTestBusy ? '测试中...' : '测试 Jev 打分'}</span>
+                </button>
+              </div>
+
+              {jevTestResult && (
+                <div
+                  className="rounded-xl p-3 border text-xs space-y-1"
+                  style={
+                    jevTestResult.ok
+                      ? {
+                          backgroundColor: 'var(--accent-success-bg)',
+                          borderColor: 'var(--accent-success-border)',
+                          color: 'var(--accent-success-text)',
+                        }
+                      : {
+                          backgroundColor: 'var(--accent-danger-bg)',
+                          borderColor: 'var(--accent-danger-border)',
+                          color: 'var(--accent-danger-text)',
+                        }
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>
+                      {jevTestResult.ok
+                        ? `Jev 打分正常${jevTestResult.model ? `（${jevTestResult.model}）` : ''}`
+                        : `测试失败：${jevTestResult.error || '未知错误'}`}
+                    </span>
+                    <span className="opacity-80 tabular-nums">
+                      {jevTestResult.latencyMs} ms
+                    </span>
+                  </div>
+                  {jevTestResult.ok && (
+                    <p className="opacity-90">
+                      示例评测命中：{jevTestResult.choice ?? '-'}
+                      {typeof jevTestResult.score === 'number'
+                        ? ` · 得分 ${jevTestResult.score} / 4`
+                        : ''}
+                      {typeof jevTestResult.confidence === 'number'
+                        ? ` · 置信度 ${Math.round(jevTestResult.confidence * 100)}%`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
